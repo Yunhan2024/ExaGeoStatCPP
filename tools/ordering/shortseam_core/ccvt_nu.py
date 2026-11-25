@@ -10,24 +10,42 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 DELTA, THETA = 0.08, 0.25
+THREADS = 1                                                       # threads for the per-location work (same result for any value)
+_P = {}
+
+
+def _rows(fn, n):
+    """fn(slice) over the rows 0..n in THREADS chunks; list of results in row order"""
+    if THREADS <= 1: return [fn(slice(0, n))]
+    from concurrent.futures import ThreadPoolExecutor
+    if THREADS not in _P: _P[THREADS] = ThreadPoolExecutor(THREADS)
+    cut = np.linspace(0, n, THREADS + 1).astype(int)
+    return list(_P[THREADS].map(fn, [slice(a, b) for a, b in zip(cut[:-1], cut[1:])]))
+
+
+def _nearest(p, c, K):
+    """the K nearest sites of every location and the squared distances to them"""
+    _, cand = cKDTree(c).query(p, k=K, workers=max(1, THREADS))
+    return cand, np.concatenate(_rows(lambda s: ((p[s, None, :] - c[cand[s]]) ** 2).sum(-1), len(p)))
 
 
 def _two_best(d2, w, cand):
-    cost = d2 - w[cand]; o = np.argpartition(cost, 1, axis=1)[:, :2]; rows = np.arange(len(cost))
-    c1, c2 = cost[rows, o[:, 0]], cost[rows, o[:, 1]]; sw = c2 < c1
-    b1 = np.where(sw, cand[rows, o[:, 1]], cand[rows, o[:, 0]]); b2 = np.where(sw, cand[rows, o[:, 0]], cand[rows, o[:, 1]])
-    return b1, b2, np.abs(c2 - c1)
+    def part(s):
+        cnd = cand[s]; cost = d2[s] - w[cnd]; o = np.argpartition(cost, 1, axis=1)[:, :2]; rows = np.arange(len(cost))
+        c1, c2 = cost[rows, o[:, 0]], cost[rows, o[:, 1]]; sw = c2 < c1
+        return np.where(sw, cnd[rows, o[:, 1]], cnd[rows, o[:, 0]]), np.where(sw, cnd[rows, o[:, 0]], cnd[rows, o[:, 1]]), np.abs(c2 - c1)
+    return [np.concatenate(x) for x in zip(*_rows(part, len(d2)))]
 
 
 def balance(p, c, w, cap, K=16, iters=20, tol=2):
     """power weights for which every cell of the sites c holds cap points (damped Newton; returns w, largest count error,
     assignment)"""
-    nt = len(c); K = min(K, nt); _, cand = cKDTree(c).query(p, k=K); d2 = ((p[:, None, :] - c[cand]) ** 2).sum(-1); w = w.copy()
+    nt = len(c); K = min(K, nt); cand, d2 = _nearest(p, c, K); w = w.copy()
     for it in range(iters + 1):
         b1, b2, marg = _two_best(d2, w, cand); err = np.bincount(b1, minlength=nt) - cap
         if np.abs(err).max() <= tol or it == iters: break
         dij = np.linalg.norm(c[b1] - c[b2], axis=1); g = marg / (2 * dij); f = g < DELTA * dij    # distance to the power line
-        G = np.zeros((nt, nt)); np.add.at(G, (b1[f], b2[f]), 1.0 / (2 * DELTA * dij[f] ** 2)); G = (G + G.T) / 2
+        G = np.bincount(b1[f] * nt + b2[f], 1.0 / (2 * DELTA * dij[f] ** 2), nt * nt).reshape(nt, nt); G = (G + G.T) / 2
         Lap = np.diag(G.sum(1)) - G                                   # d count / d w
         dw = np.linalg.lstsq(Lap, -err.astype(float), rcond=None)[0]; dw -= dw.mean()
         r = (np.abs(dw[b1] - dw[b2]) / (THETA * dij ** 2))[f].max() if f.any() else 0.0
@@ -42,7 +60,7 @@ def exact(p, c, w, cap, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0)):
     from scipy.optimize import linprog
     from scipy.sparse import coo_matrix
     n, nt = len(p), len(c); K = min(K, nt); J = min(J, K)
-    _, cand = cKDTree(c).query(p, k=K); d2 = ((p[:, None, :] - c[cand]) ** 2).sum(-1); cost = d2 - w[cand]
+    cand, d2 = _nearest(p, c, K); cost = d2 - w[cand]
     o = np.argsort(cost, 1)[:, :J]; rows = np.arange(n); a = cand[rows, o[:, 0]]
     marg = (cost[rows, o[:, 1]] - cost[rows, o[:, 0]]) / (2 * ((c[cand[rows, o[:, 1]]] - c[a]) ** 2).sum(1))
     for frac in fracs:

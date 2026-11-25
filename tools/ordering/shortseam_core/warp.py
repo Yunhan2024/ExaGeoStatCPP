@@ -16,6 +16,14 @@ PPC = float(os.environ.get('WARP_PPC', '8'))         # mean locations per grid c
 SIG = float(os.environ.get('WARP_SIG', '1.5'))       # initial smoothing, grid cells
 CFL = 0.5                                            # largest move of a location per step, grid cells
 TOL = 1e-3                                           # stop when |rho - 1| < TOL everywhere
+THREADS = 1                                          # threads for the interpolation at the locations (same result for any value)
+_P = {}
+
+
+def _pool():
+    from concurrent.futures import ThreadPoolExecutor
+    if THREADS not in _P: _P[THREADS] = ThreadPoolExecutor(THREADS)
+    return _P[THREADS]
 
 
 def _velocity(a, lam2, t, G):
@@ -31,7 +39,11 @@ def _velocity(a, lam2, t, G):
 
 def _at(px, py, u, G):
     c = u.T * G + 0.5                                            # padded index of cell centre i is i + 1
-    return np.stack([map_coordinates(px, c, order=1, mode='nearest'), map_coordinates(py, c, order=1, mode='nearest')], 1)
+    if THREADS <= 1: return np.stack([map_coordinates(px, c, order=1, mode='nearest'), map_coordinates(py, c, order=1, mode='nearest')], 1)
+    out = np.empty((len(u), 2)); cut = np.linspace(0, len(u), THREADS + 1).astype(int)
+    def part(k, a, b): out[a:b, k] = map_coordinates((px, py)[k], c[:, a:b], order=1, mode='nearest')
+    list(_pool().map(lambda t: part(*t), [(k, a, b) for k in (0, 1) for a, b in zip(cut[:-1], cut[1:])]))
+    return out
 
 
 def transform(p, lam=LAM, ppc=PPC, sig=SIG, info=None):

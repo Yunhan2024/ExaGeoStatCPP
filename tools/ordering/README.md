@@ -104,8 +104,9 @@ method's structure, cost and solver and make the geometric quantities follow the
   the two quantities equal area and length.
 - Start sites: the integer start designs assume uniform density, so the starts are the tile centroids of two tilings
   computed first, an equal-count centroidal power diagram on the locations and the default ShortSeam run on
-  density-equalized coordinates (diffusion cartogram). Both are optimized; the one with the shorter longest seam at
-  site level is kept. A start that fails is skipped (`skipped_starts` in the record).
+  density-equalized coordinates (diffusion cartogram). Both are optimized, one process each; the one with the shorter
+  longest seam at site level is kept, and only that one goes through the point level (the other one only if the
+  counts cannot be met). A start that fails is skipped (`skipped_starts` in the record).
 - Point level: power weights balanced with band and step sizes relative to the local site spacing, then the
   transportation LP.
 
@@ -134,8 +135,10 @@ Limits of the two options:
   and the density changes by a factor of 100 along it). It does not change Satellite or Regular. The QUBO is written
   for the kept slab cut; `--solver qpu|sa` was not run with the new layouts.
 - `shortseam.py --density` on Clusters at 900K: the equal-count power diagram start fails (assignment LP infeasible),
-  so only the other start is used. On Chessboard at 900K one run took 2757 s (others 70-160 s plus 25-60 s per start);
-  the cause was not investigated. The integer start designs were not tried with the density-aware site level.
+  so only the other start is used. The integer start designs were not tried with the density-aware site level.
+- Times of `shortseam.py --density`, 900K, `--procs 12` (seconds in the record, without reading and writing files):
+  Chessboard 68, Left-bottom 103, Satellite 46, Clusters 102, Regular 47 s; 90K: 14-17 s. Most of it is the two
+  starts (24 s for the equal-count one; 14-87 s for the one on density-equalized coordinates, longest on Left-bottom).
 - Times, 900K: `qsr.py --nonuniform` 67-172 s, Clusters 1140 s (default `qsr.py`: about 31 s, Clusters 1005 s).
 
 ## Checks done for this branch
@@ -151,8 +154,8 @@ Limits of the two options:
 - `--nonuniform` / `--density`: without the options, `qsr.py` (five 90K competition sets, tile 960) and `shortseam.py`
   (Satellite and Regular, the two it can run) give the same permutations as before these options were added. With the
   options, the permutations equal those of the research prototypes that produced the table above: `qsr.py
-  --nonuniform` on the five 900K sets, `shortseam.py --density --tile-order hilbert` on the five 90K sets and on four
-  900K sets (Chessboard at 900K was not rerun). `qsr.py --nonuniform --qubo` writes a 48-bit QUBO for the 90K
+  --nonuniform` on the five 900K sets, `shortseam.py --density --tile-order hilbert` on the five 90K sets and the five
+  900K sets. `qsr.py --nonuniform --qubo` writes a 48-bit QUBO for the 90K
   Chessboard set; no sampler was run on it.
 - End to end (StarPU build, 16,384 locations, tile 1024): ExaGeoStat's generated locations after
   `--ordering=file` equal the CSV rows in permutation order for both tools; wrong `n`, wrong point set and wrong

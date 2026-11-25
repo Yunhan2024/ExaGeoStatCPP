@@ -22,8 +22,10 @@ by the integral of sqrt(density) along it instead of its length (mmi_rho.py; sam
 temperature ladder and optimizer; equal to the default quantities for constant density). The integer start designs
 assume uniform density, so the start sites are the tile centroids of two tilings computed first: an equal-count
 centroidal power diagram on the locations (ccvt_nu.py) and the default ShortSeam run on density-equalized coordinates
-(warp.py); both are optimized and the one with the shorter longest seam at site level is kept. A start that fails is
-skipped. Point level: weights balanced relative to the local site spacing, then the transportation LP (ccvt_nu.py).
+(warp.py); both are optimized (one process each) and the one with the shorter longest seam at site level is kept; only
+that one goes through the point level (the other one only if the counts cannot be met). A start that fails is skipped.
+Point level: weights balanced relative to the local site spacing, then the transportation LP (ccvt_nu.py). --procs is
+also the number of threads for the per-location work; the permutation does not depend on it.
 
 usage: shortseam.py LOCATIONS.csv OUT.order [--tile 4096] [--density] [--tile-order spectral|hilbert] [--procs N]"""
 import os
@@ -57,28 +59,44 @@ def shortseam(p, tile, tile_order='spectral', procs=None):
     return order, labels, rec
 
 
-def shortseam_density(p, tile, tile_order='spectral', procs=None):
+def _density_start(job):
+    """one start of --density, in its own process: the start tiling, then the density site level from its tile centroids"""
+    name, p, tile, procs, threads = job
     import mmi_rho, ccvt_nu, warp
-    n = len(p); nt = n // tile; t0 = time.perf_counter(); starts = {}; skipped = {}
+    ccvt_nu.THREADS = warp.THREADS = threads; n = len(p); nt = n // tile; t0 = time.perf_counter()
+    try:
+        if name == 'count-cvt': lab = ccvt_nu.tiles(p, tile); order = common.order_from_tiles(p, lab, common.hilbert_tile_order(p, lab, nt))
+        else: order = shortseam(warp.transform(p), tile, 'hilbert', procs)[0]
+    except Exception as e:
+        return name, f'{type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ""}'[:120]
+    lab0 = np.empty(n, np.int64); lab0[order] = np.arange(n) // tile; t1 = time.perf_counter()
+    st = {}; cp, ws = mmi_rho.sites(p, tile, lab0, info=st)
+    return name, cp, ws, st, dict(start=t1 - t0, sites=time.perf_counter() - t1)
 
-    def labels_of(order): lab = np.empty(n, np.int64); lab[order] = np.arange(n) // tile; return lab
 
-    for name, make in (('count-cvt', lambda: (lambda lab: common.order_from_tiles(p, lab, common.hilbert_tile_order(p, lab, nt)))(ccvt_nu.tiles(p, tile))),
-                       ('warped', lambda: shortseam(warp.transform(p), tile, 'hilbert', procs)[0])):
-        try: starts[name] = labels_of(make())
-        except Exception as e: skipped[name] = f'{type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ""}'[:120]
-    runs = []
-    for name, lab0 in starts.items():
-        try: st = {}; runs.append((mmi_rho.tiles(p, tile, lab0, info=st), name, st))
-        except RuntimeError as e: skipped[name] = f'site level: {e}'[:120]
+def shortseam_density(p, tile, tile_order='spectral', procs=None):
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    import mmi_rho, ccvt_nu
+    n = len(p); nt = n // tile; t0 = time.perf_counter(); skipped = {}; threads = procs or min(8, os.cpu_count() or 1)
+    names = ('count-cvt', 'warped')                                 # the two starts are independent: one process each
+    with ProcessPoolExecutor(len(names), mp_context=multiprocessing.get_context('fork')) as ex:
+        res = list(ex.map(_density_start, [(name, p, tile, procs, threads) for name in names]))
+    runs = [r for r in res if len(r) > 2]; skipped.update({r[0]: r[1] for r in res if len(r) == 2}); t1 = time.perf_counter()
     if not runs: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')
-    labels, name, st = min(runs, key=lambda r: r[2]['site_lam_max']); t1 = time.perf_counter()
+    ccvt_nu.THREADS = threads; labels = None
+    for name, cp, ws, st, _ in sorted(runs, key=lambda r: r[3]['site_lam_max']):    # shortest longest seam at site level first;
+        try: labels = mmi_rho.points(p, tile, cp, ws); break                        # the next one only if its counts cannot be met
+        except RuntimeError as e: skipped[name] = f'point level: {e}'[:120]
+    if labels is None: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')
+    t2 = time.perf_counter()
     tord = common.spectral_tile_order(p, labels, nt) if tile_order == 'spectral' else common.hilbert_tile_order(p, labels, nt)
     order = common.order_from_tiles(p, labels, tord)
     assert np.array_equal(np.sort(order), np.arange(n)) and (np.bincount(labels, minlength=nt) == tile).all()
     rec = dict(n=n, tile=tile, tiles=nt, density=True, design=f'density start={name}', site_lmax=st['site_lam_max'],
-               site_lmax_per_start={r[1]: r[2]['site_lam_max'] for r in runs}, skipped_starts=skipped, tile_order=tile_order,
-               seconds=dict(tiles=t1 - t0, order=time.perf_counter() - t1, total=time.perf_counter() - t0))
+               site_lmax_per_start={r[0]: r[3]['site_lam_max'] for r in runs}, skipped_starts=skipped, tile_order=tile_order,
+               seconds=dict(starts={r[0]: r[4] for r in runs}, starts_wall=t1 - t0, points=t2 - t1, order=time.perf_counter() - t2,
+                            total=time.perf_counter() - t0))
     return order, labels, rec
 
 

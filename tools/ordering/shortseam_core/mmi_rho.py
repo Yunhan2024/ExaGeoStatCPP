@@ -8,7 +8,7 @@ For constant rho both are the original quantities. rho = histogram of the locati
 sqrt(n / 8)), Gaussian-smoothed over 1.5 cells, floored at 2% of the mean, bilinear in between. Integrals by quadrature
 (25 points per fan triangle site-edge, 12 per edge). Start: the sites of a given tiling (its tile centroids), weights 0.
 Point level: ccvt_nu.balance + ccvt_nu.exact (counts on the locations themselves).
-usage (module): labels, info = mmi_rho.tiles(p, tile, labels0)"""
+usage (module): labels = mmi_rho.tiles(p, tile, labels0)   (= points(p, tile, *sites(p, tile, labels0)))"""
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.optimize import minimize
@@ -111,7 +111,8 @@ def equalise(c, w, W, H, rho, tol=1e-6, iters=30):
     return w, (Ev if not Ev['D']['hidden'] and np.abs(Ev['mass'] - 1).max() < 1e-3 else None)
 
 
-def tiles(p, tile, lab0, info=None):
+def sites(p, tile, lab0, info=None):
+    """site level from the tiling lab0: sites and power weights in the coordinates of p"""
     n = len(p); nt = n // tile; lo, hi = p.min(0), p.max(0); s0 = np.sqrt((hi - lo).prod() / nt); W, H = (hi - lo) / s0
     rho = Density(p, tile, W, H, lo, s0)
     c = np.array([p[lab0 == k].mean(0) for k in range(nt)]); c = np.clip((c - lo) / s0, 1e-3, [W - 1e-3, H - 1e-3])
@@ -125,5 +126,14 @@ def tiles(p, tile, lab0, info=None):
     c = x[:2 * nt].reshape(nt, 2); w, Ev = equalise(c, x[2 * nt:], W, H, rho)
     if Ev is None: w = x[2 * nt:]; Ev = evaluate(c, w, W, H, rho)     # masses only approximately equal; the point level fixes the counts
     if info is not None: info.update(site_lam_max_start=start, site_lam_max=float(rr(Ev).max()), site_mass_error=float(np.abs(Ev['mass'] - 1).max()))
-    cp = lo + c * s0; wp, err, _ = ccvt_nu.balance(p, cp, w * s0 ** 2, tile, iters=40, tol=2)
+    return lo + c * s0, w * s0 ** 2
+
+
+def points(p, tile, cp, ws):
+    """point level: tile label of every location, exactly `tile` per tile (RuntimeError if the counts cannot be met)"""
+    wp, err, _ = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2)
     return ccvt_nu.exact(p, cp, wp, tile)
+
+
+def tiles(p, tile, lab0, info=None):
+    return points(p, tile, *sites(p, tile, lab0, info))
