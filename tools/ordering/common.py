@@ -62,17 +62,23 @@ def hilbert_tile_order(p, lab, nt):
     return np.argsort(hilbert_key(centroids(p, lab, nt)[:, :2], lo[:2], hi[:2]), kind='stable')
 
 
-def spectral_tile_order(p, lab, nt):
+def delaunay_neighbours(p):
+    """Neighbour lists of the Delaunay triangulation of the locations (index pointers, neighbour indices). They depend
+    on the locations only, so they can be computed while the tiles are still being made."""
+    from scipy.spatial import Delaunay
+    return Delaunay(p[:, :2]).vertex_neighbor_vertices
+
+
+def spectral_tile_order(p, lab, nt, nb=None):
     """Tiles sorted by the Fiedler vector of the tile adjacency graph (edge weight = number of Delaunay edges between
     the two tiles). Tiles are first numbered in Hilbert order of their centroids, which fixes the sign of the vector
-    (the first Hilbert tile is on the negative side) and breaks ties."""
-    from scipy.spatial import Delaunay
+    (the first Hilbert tile is on the negative side) and breaks ties. nb = delaunay_neighbours(p) if already computed."""
     base = hilbert_tile_order(p, lab, nt); rank = np.empty(nt, int); rank[base] = np.arange(nt)
     h = rank[lab]                                                          # tile ids in Hilbert numbering
-    tri = Delaunay(p[:, :2]).simplices
-    E = np.unique(np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [0, 2]]], 1), axis=0)
-    a, b = h[E[:, 0]], h[E[:, 1]]; x = a != b
-    W = np.zeros((nt, nt)); np.add.at(W, (a[x], b[x]), 1); W = W + W.T
+    ptr, nbr = delaunay_neighbours(p) if nb is None else nb
+    i = np.repeat(np.arange(len(p)), np.diff(ptr)); e = i < nbr            # every Delaunay edge once
+    a, b = h[i[e]], h[nbr[e]]; x = a != b
+    W = np.bincount(a[x] * nt + b[x], minlength=nt * nt).reshape(nt, nt).astype(float); W = W + W.T
     L = np.diag(W.sum(1)) - W
     v = np.linalg.eigh(L)[1][:, 1]
     if v[0] > 0: v = -v

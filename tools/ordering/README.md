@@ -6,8 +6,8 @@ shared by two tiles, and with it the largest off-diagonal tile rank, is small.
 
 | Tool | Tiles | Solver | Typical time (2D, tile 4096) |
 |---|---|---|---|
-| `qsr.py` | axis-aligned rectangles: slabs along the longest axis, each with one of an enumerated set of row layouts | exact search by default; optional domain-wall QUBO on a D-Wave QPU or simulated annealing | 0.2-6.4 s for 61,440-983,040 locations |
-| `shortseam.py` | convex polygons of a power diagram, longest shared edge minimized | continuous optimization over sites and weights, then an exact-count assignment | 3-11 s for 61,440-983,040 locations (12 processes) |
+| `qsr.py` | axis-aligned rectangles: slabs along the longest axis, each with one of an enumerated set of row layouts | exact search by default; optional domain-wall QUBO on a D-Wave QPU or simulated annealing | 0.2-5.1 s for 61,440-983,040 locations |
+| `shortseam.py` | convex polygons of a power diagram, longest shared edge minimized | continuous optimization over sites and weights, then an exact-count assignment | 3-12 s for 61,440-983,040 locations (12 processes) |
 
 Both are 2D and need the number of locations to be a multiple of the tile size.
 
@@ -78,6 +78,7 @@ measured on Shaheen III.
 3. Tile order (`--tile-order`): `spectral` (default) sorts tiles by the Fiedler vector of the tile adjacency graph
    (Delaunay edges between tiles); `hilbert` uses the Hilbert order of the tile centroids. Only the order of whole
    tiles changes, so every initial tile rank is the same for both. Locations inside a tile follow Hilbert order.
+   The triangulation depends on the locations only and is computed in a process of its own while the tiles are made.
 
 The algorithm code is in `shortseam_core/` (research name MMI: `mmi_v2.py` start designs and edge swaps, `mmi.py`
 power diagram, objective, optimizer and point assignment, `ccvt.py` helpers), unchanged from the research version.
@@ -106,7 +107,9 @@ method's structure, cost and solver and make the geometric quantities follow the
   computed first, an equal-count centroidal power diagram on the locations and the default ShortSeam run on
   density-equalized coordinates (diffusion cartogram). Both are optimized, one process each; the one with the shorter
   longest seam at site level is kept, and only that one goes through the point level (the other one only if the
-  counts cannot be met). A start that fails is skipped (`skipped_starts` in the record).
+  counts cannot be met). A start that fails is skipped (`skipped_starts` in the record). The start that is done first
+  begins its point level in a further process while the other one is still running; the result is used if that start
+  is the one kept, and the process is stopped otherwise (same permutation either way).
 - Point level: power weights balanced with band and step sizes relative to the local site spacing, then the
   transportation LP.
 
@@ -137,8 +140,11 @@ Limits of the two options:
 - `shortseam.py --density` on Clusters at 900K: the equal-count power diagram start fails (assignment LP infeasible),
   so only the other start is used. The integer start designs were not tried with the density-aware site level.
 - Times of `shortseam.py --density`, 900K, `--procs 12` (seconds in the record, without reading and writing files):
-  Chessboard 68, Left-bottom 103, Satellite 46, Clusters 102, Regular 47 s; 90K: 14-17 s. Most of it is the two
-  starts (24 s for the equal-count one; 14-87 s for the one on density-equalized coordinates, longest on Left-bottom).
+  Chessboard 59, Left-bottom 100, Satellite 43, Clusters 103, Regular 38 s; 90K: 14-16 s. Most of it is the two
+  starts (23-24 s for the equal-count one; 13-92 s for the one on density-equalized coordinates, longest on
+  Left-bottom; 6-14 s more each for the density site level). Before the early point level and the separate
+  triangulation process (same permutations): 77, 120, 60, 112, 58 s; 90K: 16-17 s. Uniform locations, 983,040, tile
+  2048: 57 s with `--density` (before: 79 s), 16 s without (before: 27 s).
 - Times, 900K: `qsr.py --nonuniform` 13-19 s (default `qsr.py`: 6-11 s). Before the dominance pruning was made faster
   (same test, same permutations): 67-172 s, Clusters 1140 s (default: about 31 s, Clusters 1005 s).
 
@@ -158,6 +164,9 @@ Limits of the two options:
   --nonuniform` on the five 900K sets, `shortseam.py --density --tile-order hilbert` on the five 90K sets and the five
   900K sets. `qsr.py --nonuniform --qubo` writes a 48-bit QUBO for the 90K
   Chessboard set; no sampler was run on it.
+- The faster dominance pruning in `qsr.py` and the process scheduling in `shortseam.py` leave the output files
+  unchanged: compared with the version before each change on the seed-42 sets (61,440-983,040 locations; tile 4096
+  without the options, tile 2048 with them) and on the five 90K and the five 900K competition sets.
 - End to end (StarPU build, 16,384 locations, tile 1024): ExaGeoStat's generated locations after
   `--ordering=file` equal the CSV rows in permutation order for both tools; wrong `n`, wrong point set and wrong
   row order are rejected. The 61,440-location QSR permutation is accepted for `--N=61440 --seed=42`.

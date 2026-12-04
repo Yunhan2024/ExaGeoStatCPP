@@ -11,7 +11,8 @@ boundary locations gives exactly b locations per tile. Deterministic.
 Tile order (only the order of whole tiles changes; the tiles and all initial tile ranks stay the same):
   spectral (default)  tiles sorted by the Fiedler vector of the tile adjacency graph (Delaunay edges between tiles)
   hilbert             Hilbert order of tile centroids
-Locations inside a tile follow Hilbert order.
+Locations inside a tile follow Hilbert order. The triangulation for the spectral order depends on the locations only
+and is computed in a process of its own while the tiles are made.
 
 The algorithm is in shortseam_core/ (research name MMI: mmi_v2.py = start designs and edge swaps, mmi.py = power
 diagram, objective, optimizer and point assignment, ccvt.py = helpers), unchanged.
@@ -24,8 +25,11 @@ assume uniform density, so the start sites are the tile centroids of two tilings
 centroidal power diagram on the locations (ccvt_nu.py) and the default ShortSeam run on density-equalized coordinates
 (warp.py); both are optimized (one process each) and the one with the shorter longest seam at site level is kept; only
 that one goes through the point level (the other one only if the counts cannot be met). A start that fails is skipped.
+The start that is done first begins its point level in a further process while the other one is still running; the
+result is used if that start is the one kept, and the process is stopped otherwise (same permutation either way).
 Point level: weights balanced relative to the local site spacing, then the transportation LP (ccvt_nu.py). --procs is
-also the number of threads for the per-location work; the permutation does not depend on it.
+also the number of threads for the per-location work (up to twice as many are busy while the early point level
+overlaps the other start); the permutation does not depend on it.
 
 usage: shortseam.py LOCATIONS.csv OUT.order [--tile 4096] [--density] [--tile-order spectral|hilbert] [--procs N]"""
 import os
@@ -40,16 +44,42 @@ import common
 import mmi, mmi_v2, ccvt
 
 
+class _Fork:
+    """fn(*args) in a forked process, started now; get() waits for the result (an error in the process, SystemExit
+    included, is raised here), stop() ends the process; a process still running when the tool exits is ended too"""
+    def __init__(self, fn, *args):
+        import atexit, multiprocessing
+        ctx = multiprocessing.get_context('fork'); self.conn, send = ctx.Pipe(False)
+
+        def run():
+            try: out = (True, fn(*args))
+            except BaseException as e: out = (False, e)
+            send.send(out)
+        self.proc = ctx.Process(target=run); self.proc.start(); send.close(); atexit.register(self.proc.terminate)
+
+    def get(self):
+        ok, out = self.conn.recv(); self.proc.join()
+        if not ok: raise out
+        return out
+
+    def stop(self): self.proc.terminate()
+
+
+def _neighbours(p, tile_order):
+    """the triangulation the spectral tile order needs depends on the locations only: computed while the tiles are made"""
+    return _Fork(common.delaunay_neighbours, p) if tile_order == 'spectral' and hasattr(os, 'fork') else None
+
+
 def shortseam(p, tile, tile_order='spectral', procs=None):
     n = len(p)
     if p.shape[1] != 2: raise SystemExit('shortseam.py handles 2D locations only')
     if n % tile: raise SystemExit(f'{n} locations is not a multiple of the tile size {tile}')
     ccvt.B = mmi.B = tile
-    t0 = time.perf_counter(); nt = n // tile
+    t0 = time.perf_counter(); nt = n // tile; nb = _neighbours(p, tile_order)
     lo, hi = p.min(0), p.max(0); unit = np.sqrt((hi - lo).prod() / nt); W, H = (hi - lo) / unit
     best, cand, results = mmi_v2.site_search(nt, W, H, procs); win = results[best]; t1 = time.perf_counter()
     labels, weights, count_error = mmi.assign_points(p, win['c'], win['w'], lo, unit, W, H); t2 = time.perf_counter()
-    if tile_order == 'spectral': tord = common.spectral_tile_order(p, labels, nt)
+    if tile_order == 'spectral': tord = common.spectral_tile_order(p, labels, nt, nb and nb.get())
     else: tord = common.hilbert_tile_order(p, labels, nt)
     order = common.order_from_tiles(p, labels, tord); t3 = time.perf_counter()
     assert np.array_equal(np.sort(order), np.arange(n)) and (np.bincount(labels, minlength=nt) == tile).all()
@@ -74,23 +104,37 @@ def _density_start(job):
     return name, cp, ws, st, dict(start=t1 - t0, sites=time.perf_counter() - t1)
 
 
+def _density_points(job):
+    """point level of one start of --density, in its own process"""
+    p, tile, cp, ws, threads = job
+    import mmi_rho, ccvt_nu
+    ccvt_nu.THREADS = threads; return mmi_rho.points(p, tile, cp, ws)
+
+
 def shortseam_density(p, tile, tile_order='spectral', procs=None):
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing.connection import wait
     import mmi_rho, ccvt_nu
     n = len(p); nt = n // tile; t0 = time.perf_counter(); skipped = {}; threads = procs or min(8, os.cpu_count() or 1)
+    nb = _neighbours(p, tile_order)
     names = ('count-cvt', 'warped')                                 # the two starts are independent: one process each
-    with ProcessPoolExecutor(len(names), mp_context=multiprocessing.get_context('fork')) as ex:
-        res = list(ex.map(_density_start, [(name, p, tile, procs, threads) for name in names]))
+    jobs = [_Fork(_density_start, (name, p, tile, procs, threads)) for name in names]
+    first = next(j for j in jobs if j.conn in wait([j.conn for j in jobs])); head = first.get()
+    early = _Fork(_density_points, (p, tile, head[1], head[2], threads)) if len(head) > 2 else None    # the start that is
+    res = [head if j is first else j.get() for j in jobs]           # done first begins its point level while the other runs
     runs = [r for r in res if len(r) > 2]; skipped.update({r[0]: r[1] for r in res if len(r) == 2}); t1 = time.perf_counter()
     if not runs: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')
     ccvt_nu.THREADS = threads; labels = None
     for name, cp, ws, st, _ in sorted(runs, key=lambda r: r[3]['site_lam_max']):    # shortest longest seam at site level first;
-        try: labels = mmi_rho.points(p, tile, cp, ws); break                        # the next one only if its counts cannot be met
-        except RuntimeError as e: skipped[name] = f'point level: {e}'[:120]
+        try:                                                                        # the next one only if its counts cannot be met
+            if early is not None and name == head[0]: labels = early.get()
+            else:
+                if early is not None: early.stop(); early = None                    # the early point level is not the one needed
+                labels = mmi_rho.points(p, tile, cp, ws)
+            break
+        except RuntimeError as e: skipped[name] = f'point level: {e}'[:120]; early = None
     if labels is None: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')
     t2 = time.perf_counter()
-    tord = common.spectral_tile_order(p, labels, nt) if tile_order == 'spectral' else common.hilbert_tile_order(p, labels, nt)
+    tord = common.spectral_tile_order(p, labels, nt, nb and nb.get()) if tile_order == 'spectral' else common.hilbert_tile_order(p, labels, nt)
     order = common.order_from_tiles(p, labels, tord)
     assert np.array_equal(np.sort(order), np.arange(n)) and (np.bincount(labels, minlength=nt) == tile).all()
     rec = dict(n=n, tile=tile, tiles=nt, density=True, design=f'density start={name}', site_lmax=st['site_lam_max'],
