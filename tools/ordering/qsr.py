@@ -184,8 +184,34 @@ def cross_matrix(model, bg, bh):
 
 def prune(lin, cross, cap=None):
     """Exact dominance pruning: drop option o of slab g if another option is better for every choice of the other
-    slabs (keeps every optimum). With cap, stops once the domain-wall QUBO has <= cap bits."""
+    slabs (keeps every optimum). With cap, stops once the domain-wall QUBO has <= cap bits. Without cap the same test
+    runs to the end with less work: one visit of a slab drops all its dominated options (the other slabs do not change
+    meanwhile, and what dominated a dropped option is either kept or dominated by a kept one), every option being
+    tested first against the few cheapest ones. The surviving options are the same."""
     G = len(lin); alive = [np.arange(len(l)) for l in lin]; changed = True
+    if cap is None:
+        nbr = [[(h, cross[(g, h)] if g < h else cross[(h, g)].T) for h in range(G) if h != g] for g in range(G)]
+        while changed:
+            changed = False
+            for g in sorted(range(G), key=lambda g: len(alive[g])):
+                a = alive[g]
+                if len(a) < 2: continue
+                S = [M_[np.ix_(a, alive[h])] for h, M_ in nbr[g]]; l = lin[g][a]; keep = np.ones(len(a), bool)
+                for k in np.argsort(l + sum(s.mean(1) for s in S), kind='stable')[:4]:     # all against the 4 cheapest
+                    if not keep[k]: continue
+                    d = l - l[k]
+                    for s in S: d = d - (s[k] - s).max(1)
+                    d[k] = -np.inf; keep &= ~(d > 0)
+                sv = np.where(keep)[0]; again = len(sv) > 1
+                while again:                                                               # the rest one by one, as below
+                    again = False; Ss = [s[sv] for s in S]; ls = l[sv]
+                    for i in np.argsort(-(ls + sum(s.min(1) for s in Ss)), kind='stable'):
+                        d = ls[i] - ls
+                        for s in Ss: d = d - (s - s[i]).max(1)
+                        d[i] = -np.inf
+                        if (d > 0).any(): sv = np.delete(sv, i); again = len(sv) > 1; break
+                if len(sv) < len(a): alive[g] = a[sv]; changed = True
+        return [list(map(int, a)) for a in alive]
     fits = lambda: cap is not None and sum(len(a) - 1 for a in alive) <= cap
     while changed and not fits():
         changed = False

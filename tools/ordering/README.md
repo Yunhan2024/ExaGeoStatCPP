@@ -139,7 +139,8 @@ Limits of the two options:
 - Times of `shortseam.py --density`, 900K, `--procs 12` (seconds in the record, without reading and writing files):
   Chessboard 68, Left-bottom 103, Satellite 46, Clusters 102, Regular 47 s; 90K: 14-17 s. Most of it is the two
   starts (24 s for the equal-count one; 14-87 s for the one on density-equalized coordinates, longest on Left-bottom).
-- Times, 900K: `qsr.py --nonuniform` 67-172 s, Clusters 1140 s (default `qsr.py`: about 31 s, Clusters 1005 s).
+- Times, 900K: `qsr.py --nonuniform` 13-19 s (default `qsr.py`: 6-11 s). Before the dominance pruning was made faster
+  (same test, same permutations): 67-172 s, Clusters 1140 s (default: about 31 s, Clusters 1005 s).
 
 ## Checks done for this branch
 
