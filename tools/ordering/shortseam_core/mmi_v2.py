@@ -278,7 +278,7 @@ def apply_swaps(c, w, W, H, swaps):
 def push(args):
     """one candidate down the temperature ladder; returns the final layout and what happened after each temperature"""
     sites, W, H = args
-    nt = len(sites); started = time.perf_counter()
+    nt = len(sites); started = time.perf_counter(); mmi.CACHE.clear()
     x = np.r_[sites.ravel(), np.zeros(nt)]                      # all weights start at zero
     trace = []
     for k, tau in enumerate(mmi.TAUS):

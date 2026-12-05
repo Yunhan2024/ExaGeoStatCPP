@@ -6,7 +6,7 @@ shared by two tiles, and with it the largest off-diagonal tile rank, is small.
 
 | Tool | Tiles | Solver | Typical time (2D, tile 4096) |
 |---|---|---|---|
-| `qsr.py` | axis-aligned rectangles: slabs along the longest axis, each with one of an enumerated set of row layouts | exact search by default; optional domain-wall QUBO on a D-Wave QPU or simulated annealing | 0.2-5.1 s for 61,440-983,040 locations |
+| `qsr.py` | axis-aligned rectangles: slabs along the longest axis, each with one of an enumerated set of row layouts | exact search by default; optional domain-wall QUBO on a D-Wave QPU or simulated annealing | 0.2-3.1 s for 61,440-983,040 locations (exact solver, 2 processes) |
 | `shortseam.py` | convex polygons of a power diagram, longest shared edge minimized | continuous optimization over sites and weights, then an exact-count assignment | 3-12 s for 61,440-983,040 locations (12 processes) |
 
 Both are 2D and need the number of locations to be a multiple of the tile size.
@@ -61,7 +61,9 @@ the same points in another row order (`# coordwsum`). The seed-42 2D sets distri
 4. The cost has one term per slab and one per pair of slabs. Exact dominance pruning removes options that are worse
    in every context; the rest is searched exhaustively (`--solver exact`), or written as a domain-wall QUBO
    (`d_i = [choice >= i]` per slab) and sampled (`--solver qpu|sa`). Sampled solutions are compared with the exact
-   optimum (`sampler_gap_to_exact` in the record).
+   optimum (`sampler_gap_to_exact` in the record). With the exact solver and no `--qubo`, the min-bbox tiling that sets
+   the scale and every slab cut are computed in processes of their own, side by side (three with `--nonuniform`); the
+   computations and the permutation are the same as in one process.
 
 Output: tiles in slab and row order, locations inside a tile in cut order, i.e. the convention of the QSR orderings
 measured on Shaheen III.
@@ -81,7 +83,8 @@ measured on Shaheen III.
    The triangulation depends on the locations only and is computed in a process of its own while the tiles are made.
 
 The algorithm code is in `shortseam_core/` (research name MMI: `mmi_v2.py` start designs and edge swaps, `mmi.py`
-power diagram, objective, optimizer and point assignment, `ccvt.py` helpers), unchanged from the research version.
+power diagram, objective, optimizer and point assignment, `ccvt.py` helpers); what it computes is unchanged from the
+research version (`mmi.diagram` can keep its triangulation between calls, which only `--density` turns on).
 
 ## Non-uniform locations (`qsr.py --nonuniform`, `shortseam.py --density`)
 
@@ -103,15 +106,23 @@ method's structure, cost and solver and make the geometric quantities follow the
   a seam by the integral of sqrt(density) along it instead of its length. Density = smoothed histogram of the
   locations. Power diagram, soft-max objective, temperature ladder and optimizer are the same; for constant density
   the two quantities equal area and length.
-- Start sites: the integer start designs assume uniform density, so the starts are the tile centroids of two tilings
-  computed first, an equal-count centroidal power diagram on the locations and the default ShortSeam run on
-  density-equalized coordinates (diffusion cartogram). Both are optimized, one process each; the one with the shorter
-  longest seam at site level is kept, and only that one goes through the point level (the other one only if the
-  counts cannot be met). A start that fails is skipped (`skipped_starts` in the record). The start that is done first
-  begins its point level in a further process while the other one is still running; the result is used if that start
-  is the one kept, and the process is stopped otherwise (same permutation either way).
+- Start sites: the integer start designs assume uniform density, so the site level is started from two sets of sites,
+  both taken from a subsample of about 120k locations: the sites of an equal-count centroidal power diagram of the
+  subsample, and the centroids of the subsample in the tiles of the default ShortSeam site search on
+  density-equalized coordinates (diffusion cartogram). No location is assigned to a tile for a start. Both are
+  optimized, one process each; the one with the shorter longest seam at site level is kept, and only that one goes
+  through the point level. A start that fails is skipped (`skipped_starts` in the record), and so is a start whose
+  balancing leaves a count error above 5% of the tile size, unless no other start is left. The start that is done
+  first begins its point level in a further process while the other one is still running; the result is used if that
+  start is the one kept, and the process is stopped otherwise (same permutation either way).
+- During the site level the triangulation behind the power diagram is kept from one evaluation to the next while it
+  is still the regular triangulation of the moved sites (an O(tiles) check; the hull is rebuilt when it fails).
 - Point level: power weights balanced with band and step sizes relative to the local site spacing, then the
-  transportation LP.
+  transportation LP. The balancing stops when the count error no longer comes down (it then wanders by a few
+  locations per round) and returns the weights with the smallest error seen.
+- Permutations of `--density` differ from those of commits up to `e5bcde3` (different start sites, hence another
+  layout of the same kind); use that commit to reproduce earlier `--density` orderings. Seam lengths and ranks of the
+  two versions are compared under "Checks done".
 
 Measured on the five location designs of the 2023 KAUST competition on spatial statistics for large datasets
 (Chessboard, Left-bottom, Satellite, Clusters, Regular), first 897,024 of the 900,000 training locations, tile 4096,
@@ -124,11 +135,11 @@ in units of the count for one side of a square tile at uniform density (shorter 
 | `qsr.py` | 1.92 | 3.75 | 1.43 | 3.04 | 1.24 |
 | `qsr.py --nonuniform` | 1.39 | 2.52 | 1.48 | 1.77 | 1.24 |
 | `shortseam.py` | fails | fails | 1.14 | fails | 0.94 |
-| `shortseam.py --density` | 1.06 | 1.16 | 0.98 | 1.65 | 0.94 |
+| `shortseam.py --density` | 1.08 | 1.18 | 1.05 | 1.68 | 0.94 |
 
 On the 90K sets of the same designs (first 89,280 locations, tile 960) the largest rank of adjacent tile pairs
 (numerical rank of exp(-d/0.03), relative Frobenius tolerance 1e-7; an estimator, not HiCMA's ranks) is 89 / 100 /
-88 / 96 / 85 for `shortseam.py --density` and 169 / 144 / 137 / 148 / 120 for min-bbox; on these sets the seam score
+87 / 96 / 85 for `shortseam.py --density` and 169 / 144 / 137 / 148 / 120 for min-bbox; on these sets the seam score
 ranks orderings like this estimator in 238 of the 245 comparisons where the scores differ by more than 10%.
 `qsr.py --nonuniform` was scored with the seam length only.
 
@@ -137,16 +148,18 @@ Limits of the two options:
 - `qsr.py --nonuniform` on Left-bottom is still longer than min-bbox (a slab has one thickness along its whole length,
   and the density changes by a factor of 100 along it). It does not change Satellite or Regular. The QUBO is written
   for the kept slab cut; `--solver qpu|sa` was not run with the new layouts.
-- `shortseam.py --density` on Clusters at 900K: the equal-count power diagram start fails (assignment LP infeasible),
-  so only the other start is used. The integer start designs were not tried with the density-aware site level.
+- `shortseam.py --density` on Clusters at 900K: the site level started from the equal-count power diagram does not
+  reach equal masses (one tile stays empty) and ends with the longer seam, so the other start is used. The integer
+  start designs were not tried with the density-aware site level.
 - Times of `shortseam.py --density`, 900K, `--procs 12` (seconds in the record, without reading and writing files):
-  Chessboard 59, Left-bottom 100, Satellite 43, Clusters 103, Regular 38 s; 90K: 14-16 s. Most of it is the two
-  starts (23-24 s for the equal-count one; 13-92 s for the one on density-equalized coordinates, longest on
-  Left-bottom; 6-14 s more each for the density site level). Before the early point level and the separate
-  triangulation process (same permutations): 77, 120, 60, 112, 58 s; 90K: 16-17 s. Uniform locations, 983,040, tile
-  2048: 57 s with `--density` (before: 79 s), 16 s without (before: 27 s).
-- Times, 900K: `qsr.py --nonuniform` 13-19 s (default `qsr.py`: 6-11 s). Before the dominance pruning was made faster
-  (same test, same permutations): 67-172 s, Clusters 1140 s (default: about 31 s, Clusters 1005 s).
+  Chessboard 52, Left-bottom 89, Satellite 26, Clusters 62, Regular 23 s; 90K: 10-11 s. Most of it is the two starts
+  (17-23 s for the equal-count one; 16-87 s for the one on density-equalized coordinates, longest on Left-bottom,
+  where the density equalization and the site search on its coordinates take most of the time). With the start
+  tilings computed on all locations (commit `e5bcde3`): 59, 99, 43, 103, 37 s; 90K: 14-16 s. Uniform locations,
+  983,040, tile 2048: 31 s with `--density` (`e5bcde3`: 57 s), 16 s without.
+- Times, 900K: `qsr.py --nonuniform` 5-8 s (default `qsr.py`: 3-7 s); in one process (`e5bcde3`): 11-17 s (5-9 s).
+  Before the dominance pruning was made faster (same test, same permutations): 67-172 s, Clusters 1140 s (default:
+  about 31 s, Clusters 1005 s).
 
 ## Checks done for this branch
 
@@ -159,14 +172,25 @@ Limits of the two options:
 - `shortseam.py --tile-order hilbert` reproduces, bit for bit, the research orderings for the same five sets;
   `spectral_tile_order` reproduces the spectral tile orders of the tile-order study for 122,880 and 245,760.
 - `--nonuniform` / `--density`: without the options, `qsr.py` (five 90K competition sets, tile 960) and `shortseam.py`
-  (Satellite and Regular, the two it can run) give the same permutations as before these options were added. With the
-  options, the permutations equal those of the research prototypes that produced the table above: `qsr.py
-  --nonuniform` on the five 900K sets, `shortseam.py --density --tile-order hilbert` on the five 90K sets and the five
-  900K sets. `qsr.py --nonuniform --qubo` writes a 48-bit QUBO for the 90K
-  Chessboard set; no sampler was run on it.
-- The faster dominance pruning in `qsr.py` and the process scheduling in `shortseam.py` leave the output files
-  unchanged: compared with the version before each change on the seed-42 sets (61,440-983,040 locations; tile 4096
-  without the options, tile 2048 with them) and on the five 90K and the five 900K competition sets.
+  (Satellite and Regular, the two it can run) give the same permutations as before these options were added. With
+  `--nonuniform`, the permutations of `qsr.py` on the five 900K sets equal those of the research prototype that
+  produced the table above. `qsr.py --nonuniform --qubo` writes a 48-bit QUBO for the 90K Chessboard set; no sampler
+  was run on it.
+- The faster dominance pruning and the separate processes in `qsr.py`, and the process scheduling, the direct weight
+  step and the reuse of candidate sites in `shortseam.py`, leave the output files unchanged: compared with the
+  version before each change on the seed-42 sets (61,440-983,040 locations; tile 4096 without the options, tile 2048
+  with them) and on the 90K and 900K competition sets. Default `shortseam.py` (no `--density`) is unchanged by every
+  commit of this branch.
+- `shortseam.py --density` with start sites from a subsample, the early stop of the balancing and the kept
+  triangulation gives other permutations than `e5bcde3`. Compared on 18 point sets (six 61,440-location pattern sets
+  and the seed-42 sets of 491,520 and 983,040 locations at tile 2048; the five 90K sets at tile 960; the five 900K sets
+  at tile 4096): the longest seam (Delaunay count, as in the table above) is shorter on 8, equal on 2 and longer on 8,
+  between -12.5% and +6.6%; the mean of the ten longest seams changes by -1.9% to +2.9%, and is longer on four of the
+  five 900K sets (+0.2% to +2.9%). Largest and mean rank of the tile pairs before factorization (exact numerical rank
+  of the Matern-0.5 block at Frobenius tolerance 1e-7 for the pattern sets and 983,040; the estimator above for the
+  90K sets; ranges 0.03, 0.1, 0.3): largest rank lower in 8, equal in 18 and higher in 10 of 36 cases, by at most 2;
+  mean rank within 0.3%. No rank was computed for the 900K sets, and none after factorization. Repeated runs and
+  other `--procs` values give the same permutation (983,040 with 12 and 6; three smaller sets).
 - End to end (StarPU build, 16,384 locations, tile 1024): ExaGeoStat's generated locations after
   `--ordering=file` equal the CSV rows in permutation order for both tools; wrong `n`, wrong point set and wrong
   row order are rejected. The 61,440-location QSR permutation is accepted for `--N=61440 --seed=42`.

@@ -47,9 +47,42 @@ def _solve2(M, r):
     return np.c_[x0, x1], det
 
 
+REUSE = False     # diagram(): keep the triangulation of the previous call while it is still the regular triangulation of the
+CACHE = {}        # moved sites (shortseam.py --density sets REUSE); CACHE.clear() at the start of every optimization
+TOL = 1e-10
+
+
+def _edges(F, S, own, nt, det, key):
+    """what diagram() needs of a triangulation F, and with REUSE what the check of the next call needs"""
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [0, 2]]]), 1); fid = np.tile(np.arange(len(F)), 3)
+    o = np.lexsort((E[:, 1], E[:, 0])); E, fid = E[o], fid[o]
+    k = np.where((E[1:] == E[:-1]).all(1))[0]                                     # edges shared by two lower facets
+    e0, f1, f2 = E[k], fid[k], fid[k + 1]
+    keep = e0[:, 0] < nt                                                          # touches a real site (i < j, real index < nt)
+    i, j = e0[keep, 0], e0[keep, 1]
+    rr = j < nt; use = rr | ((~rr) & (own[j] == i))                               # real-real; real-own-mirror (box side)
+    C = dict(F=F, i=i, j=j, f1=f1[keep], f2=f2[keep], rr=rr, use=use, hidden=nt - len(np.unique(F[F < nt])))
+    if key is not None:
+        ns = len(S); o2 = F[f2].sum(1) - e0.sum(1)                                # the vertex opposite to the edge in f2
+        single = np.ones(len(E), bool); single[k] = False; single[k + 1] = False  # hull boundary edges
+        bu, bv = E[single, 0].copy(), E[single, 1].copy(); bo = F[fid[single]].sum(1) - bu - bv
+        sw = (S[bv, 0] - S[bu, 0]) * (S[bo, 1] - S[bu, 1]) - (S[bv, 1] - S[bu, 1]) * (S[bo, 0] - S[bu, 0]) < 0
+        bu[sw], bv[sw] = bv[sw], bu[sw]                                           # the triangle on the left of bu -> bv
+        nxt = np.full(ns, -1); nxt[bu] = bv                                       # reusable: every site a vertex, boundary one cycle
+        C.update(key=key, sgn=np.sign(det), eu=e0[:, 0], eo2=o2, ef1=f1, bu=bu, bv=bv, bn=nxt[bv],
+                 reuse=len(np.unique(F)) == ns and len(np.unique(bu)) == len(bu) and (nxt[bv] >= 0).all())
+    return C
+
+
 def diagram(c, w, W, H):
     """power diagram of sites c (nt x 2, inside [0,W]x[0,H]) with weights w: real-real edges (i, j, l), cell areas A,
-    hidden-site count; internal arrays kept for backward()."""
+    hidden-site count; internal arrays kept for backward().
+    With REUSE the triangulation of the previous call is kept when (a) the same sites are mirrored at the same box
+    sides, (b) every triangle keeps its orientation and is not flat, (c) the hull boundary is still convex and (d) at
+    every interior edge the vertex opposite to it in one triangle is not inside the power circle of the other: a
+    triangulation of the convex hull that uses every site and is locally regular at every edge is the regular one, so
+    the diagram is the one the hull gives. The check is O(sites); the hull is rebuilt when it fails. The triangles then
+    come in the order of the last rebuild, so the numbers agree with the rebuilt ones to rounding, not bit for bit."""
     nt = len(c); x, y = c[:, 0], c[:, 1]
     nx = [(np.ones(nt, bool), 1., 0.), (x < MD, -1., 0.), (x > W - MD, -1., 2 * W)]
     ny = [(np.ones(nt, bool), 1., 0.), (y < MD, -1., 0.), (y > H - MD, -1., 2 * H)]
@@ -59,28 +92,35 @@ def diagram(c, w, W, H):
             k = np.where(fx & fy)[0]
             S.append(np.c_[axx * x[k] + bx, ayy * y[k] + by]); own.append(k); ax.append(np.full(len(k), axx)); ay.append(np.full(len(k), ayy))
     S = np.concatenate(S); own = np.concatenate(own); ax = np.concatenate(ax); ay = np.concatenate(ay); ws = w[own]
-    P3 = np.c_[S, (S ** 2).sum(1) - ws]
-    for opt in ('Qt', 'QJ'):                                                      # QJ (joggle) only if Qt left a degenerate facet
-        hull = ConvexHull(P3, qhull_options=opt)
-        F = hull.simplices[hull.equations[:, 2] < -1e-9]                          # lower hull (no vertical facets) = regular triangulation
+    sq = (S ** 2).sum(1)
+
+    def vertices(F):
         a, b, cc = F[:, 0], F[:, 1], F[:, 2]
         M = 2 * np.stack([S[b] - S[a], S[cc] - S[a]], 1)
-        sq = (S ** 2).sum(1); r = np.c_[sq[b] - sq[a] - ws[b] + ws[a], sq[cc] - sq[a] - ws[cc] + ws[a]]
-        V, det = _solve2(M, r)
-        if np.abs(det).min() > 1e-12: break
-    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [0, 2]]]), 1); fid = np.tile(np.arange(len(F)), 3)
-    o = np.lexsort((E[:, 1], E[:, 0])); E, fid = E[o], fid[o]
-    k = np.where((E[1:] == E[:-1]).all(1))[0]                                     # edges shared by two lower facets
-    e0, f1, f2 = E[k], fid[k], fid[k + 1]
-    keep = e0[:, 0] < nt                                                          # touches a real site (i < j, real index < nt)
-    e0, f1, f2 = e0[keep], f1[keep], f2[keep]
-    i, j = e0[:, 0], e0[:, 1]
+        r = np.c_[sq[b] - sq[a] - ws[b] + ws[a], sq[cc] - sq[a] - ws[cc] + ws[a]]
+        return (M,) + _solve2(M, r)
+
+    key = (nt, own.tobytes(), ax.tobytes(), ay.tobytes()) if REUSE else None; C = CACHE.get('c') if REUSE else None; ok = False
+    if C is not None and C['reuse'] and C['key'] == key and np.isfinite(S).all() and np.isfinite(ws).all():
+        F = C['F']; M, V, det = vertices(F)
+        if (np.sign(det) == C['sgn']).all() and np.abs(det).min() > 1e-12:
+            u, f1 = C['eu'], C['ef1']; pw = lambda v, f: ((S[v] - V[f]) ** 2).sum(1) - ws[v]
+            bu, bv, bn = C['bu'], C['bv'], C['bn']
+            turn = (S[bv, 0] - S[bu, 0]) * (S[bn, 1] - S[bv, 1]) - (S[bv, 1] - S[bu, 1]) * (S[bn, 0] - S[bv, 0])
+            ok = (pw(C['eo2'], f1) - pw(u, f1)).min() > -TOL and turn.min() > -TOL
+    if not ok:
+        for opt in ('Qt', 'QJ'):                                                  # QJ (joggle) only if Qt left a degenerate facet
+            hull = ConvexHull(np.c_[S, sq - ws], qhull_options=opt)
+            F = hull.simplices[hull.equations[:, 2] < -1e-9]                      # lower hull (no vertical facets) = regular triangulation
+            M, V, det = vertices(F)
+            if np.abs(det).min() > 1e-12: break
+        C = _edges(F, S, own, nt, det, key)
+        if REUSE: CACHE['c'] = C
+    i, j, f1, f2, rr, use = C['i'], C['j'], C['f1'], C['f2'], C['rr'], C['use']
     dv = V[f1] - V[f2]; L = np.sqrt((dv ** 2).sum(1))
-    rr = j < nt; ownm = (~rr) & (own[j] == i)                                     # real-real; real-own-mirror (box side)
-    use = rr | ownm
     d = np.sqrt(((S[j] - S[i]) ** 2).sum(1)); hi = (d ** 2 + ws[i] - ws[j]) / (2 * d); hj = (d ** 2 + ws[j] - ws[i]) / (2 * d)
     A = _bc(i[use], 0.5 * L[use] * hi[use], nt) + _bc(j[rr], 0.5 * L[rr] * hj[rr], nt)
-    return dict(i=i[rr], j=j[rr], l=L[rr], d=d[rr], A=A, hidden=nt - len(np.unique(F[F < nt])),
+    return dict(i=i[rr], j=j[rr], l=L[rr], d=d[rr], A=A, hidden=C['hidden'],
                 _=(nt, own, ax, ay, S, ws, F, M, det, V, f1, f2, i, j, dv, L, rr, use, d, hi, hj))
 
 

@@ -1,15 +1,17 @@
 """Equal-count centroidal power diagram computed on the locations themselves (no area, no density model), for any point
-density: tiles = power cells of nt sites, every tile exactly `tile` locations, sites at the centroids of their tiles
+density: tiles = power cells of nt sites, every tile the same number of locations, sites at the centroids of their tiles
 (capacity-constrained Lloyd). Same construction as the research HexCVT with two changes that remove its
 uniform-density assumptions: the start is the centroids of the min-box tiles (follows the density) instead of a
 hexagonal lattice of the box, and the weight balancing measures everything relative to the local site spacing
 (band of points near a power line = within DELTA site spacings; weight step limited to THETA spacing^2 per neighbour
 pair) instead of using one global length. Deterministic.
-usage (module): labels = ccvt_nu.tiles(p, tile)"""
+usage (module): c = ccvt_nu.sites(p, tile)            sites from a subsample of the locations (start of the site level)
+                w, err, a, cd = ccvt_nu.balance(p, c, w, tile);  labels = ccvt_nu.exact(p, c, w, tile, cd)"""
 import numpy as np
 from scipy.spatial import cKDTree
 
 DELTA, THETA = 0.08, 0.25
+STALL = 4                                                         # balance(): rounds per window of the stopping rule
 THREADS = 1                                                       # threads for the per-location work (same result for any value)
 _P = {}
 
@@ -48,20 +50,28 @@ def _wsolve(Lap, rhs):
 
 
 def balance(p, c, w, cap, K=16, iters=20, tol=2):
-    """power weights for which every cell of the sites c holds cap points (damped Newton; returns w, largest count error,
-    assignment, and the candidate sites of every location with their squared distances, which exact() can reuse)"""
-    nt = len(c); K = min(K, nt); cand, d2 = _nearest(p, c, K); w = w.copy()
+    """power weights for which every cell of the sites c holds cap points (damped Newton). Stops at the tolerance, after
+    iters rounds, or when the count error has stopped coming down (the smallest error of the last STALL rounds is not
+    below that of the STALL rounds before them: the error then only wanders by a few locations per round); a step after
+    which the error more than doubles is redone at half length. Returns the weights with the smallest error seen, that
+    error, the assignment, and the candidate sites of every location with their squared distances (for exact())."""
+    nt = len(c); K = min(K, nt); cand, d2 = _nearest(p, c, K); w = w.copy(); best = None; hist = []; prev = None; cut = 0
     for it in range(iters + 1):
-        b1, b2, marg = _two_best(d2, w, cand); err = np.bincount(b1, minlength=nt) - cap
-        if np.abs(err).max() <= tol or it == iters: break
+        b1, b2, marg = _two_best(d2, w, cand); err = np.bincount(b1, minlength=nt) - cap; e = np.abs(err).max()
+        if prev is not None and e > 2 * prev[0] and cut < 6:           # gross overshoot: the last step again, half as long
+            cut += 1; dwl = dwl / 2; w = prev[1] + dwl; continue
+        cut = 0; hist.append(e)
+        if best is None or e < best[0]: best = (e, w.copy(), b1)
+        if e <= tol or it == iters or (len(hist) >= 2 * STALL and min(hist[-STALL:]) >= min(hist[-2 * STALL:-STALL])): break
         dij = np.linalg.norm(c[b1] - c[b2], axis=1); g = marg / (2 * dij); f = g < DELTA * dij    # distance to the power line
         G = np.bincount(b1[f] * nt + b2[f], 1.0 / (2 * DELTA * dij[f] ** 2), nt * nt).reshape(nt, nt); G = (G + G.T) / 2
         Lap = np.diag(G.sum(1)) - G                                   # d count / d w
         dw = _wsolve(Lap, -err.astype(float)); dw -= dw.mean()
         r = (np.abs(dw[b1] - dw[b2]) / (THETA * dij ** 2))[f].max() if f.any() else 0.0
         if r > 1: dw /= r
-        w += dw
-    return w, int(np.abs(err).max()), b1, (cand, d2)
+        prev = (e, w.copy()); dwl = dw; w = w + dw
+    e, w, b1 = best
+    return w, int(e), b1, (cand, d2)
 
 
 def exact(p, c, w, cap, cd=None, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0)):
@@ -86,19 +96,23 @@ def exact(p, c, w, cap, cd=None, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.
     raise RuntimeError('assignment LP infeasible')
 
 
-def tiles(p, tile, c0=None, lloyd=40, sub=None, seed=0, info=None):
-    """tile label of every location; c0 = start sites (default: centroids of the min-box tiles)"""
+def subsample(n, seed=0):
+    """indices of about 120k of n locations (all of them below 240k), and the thinning factor"""
+    sub = max(1, n // 120000); return np.random.default_rng(seed).permutation(n)[:n // sub], sub
+
+
+def sites(p, tile, lloyd=40):
+    """sites of the equal-count centroidal power diagram, from a subsample of the locations (capacity-constrained Lloyd
+    started at the centroids of min-box tiles). They are start sites for the site level, so no location is assigned."""
+    import minbbox
     n = len(p); nt = n // tile; assert nt * tile == n
-    if c0 is None:
-        import minbbox
-        c0 = np.array([p[t].mean(0) for t in minbbox.minbbox_tiles(p, tile)])
-    sub = sub or max(1, n // 120000)                                   # Lloyd on a subsample of ~120k points
-    s = p[np.random.default_rng(seed).permutation(n)[:n // sub]]; c = c0.copy(); w = np.zeros(nt)
+    idx, sub = subsample(n); s = p[idx]
+    if tile % sub == 0 and len(s) == nt * (tile // sub): c = np.array([s[t].mean(0) for t in minbbox.minbbox_tiles(s, tile // sub)])
+    else: c = np.array([p[t].mean(0) for t in minbbox.minbbox_tiles(p, tile)])
+    w = np.zeros(nt)
     for it in range(lloyd):
         w, err, a, _ = balance(s, c, w, len(s) / nt, iters=30 if it == 0 else 4, tol=max(2, 0.01 * len(s) / nt))
         cnt = np.bincount(a, minlength=nt); ok = cnt > 0
         cn = np.c_[np.bincount(a, s[:, 0], nt), np.bincount(a, s[:, 1], nt)] / np.maximum(cnt, 1)[:, None]
         c = np.where(ok[:, None], cn, c)
-    w, err, _, cd = balance(p, c, w, tile, iters=40, tol=2)
-    if info is not None: info.update(count_error_before_lp=err, lloyd=lloyd, sub=sub)
-    return exact(p, c, w, tile, cd)
+    return c

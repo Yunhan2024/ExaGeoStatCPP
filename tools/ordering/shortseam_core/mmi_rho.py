@@ -6,9 +6,9 @@ Newton on the weights for exactly equal masses), with two substitutions:
     seam length l_ij      ->  lam_ij     = integral of sqrt(rho) along the shared edge
 For constant rho both are the original quantities. rho = histogram of the locations on a G x G grid of the box (G =
 sqrt(n / 8)), Gaussian-smoothed over 1.5 cells, floored at 2% of the mean, bilinear in between. Integrals by quadrature
-(25 points per fan triangle site-edge, 12 per edge). Start: the sites of a given tiling (its tile centroids), weights 0.
+(25 points per fan triangle site-edge, 12 per edge). Start: given sites, weights 0.
 Point level: ccvt_nu.balance + ccvt_nu.exact (counts on the locations themselves).
-usage (module): labels = mmi_rho.tiles(p, tile, labels0)   (= points(p, tile, *sites(p, tile, labels0)))"""
+usage (module): cp, ws = mmi_rho.sites(p, tile, c0);  labels, count_error = mmi_rho.points(p, tile, cp, ws)"""
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.optimize import minimize
@@ -111,11 +111,11 @@ def equalise(c, w, W, H, rho, tol=1e-6, iters=30):
     return w, (Ev if not Ev['D']['hidden'] and np.abs(Ev['mass'] - 1).max() < 1e-3 else None)
 
 
-def sites(p, tile, lab0, info=None):
-    """site level from the tiling lab0: sites and power weights in the coordinates of p"""
+def sites(p, tile, c0, info=None):
+    """site level from the start sites c0 (coordinates of p): sites and power weights in the coordinates of p"""
     n = len(p); nt = n // tile; lo, hi = p.min(0), p.max(0); s0 = np.sqrt((hi - lo).prod() / nt); W, H = (hi - lo) / s0
-    rho = Density(p, tile, W, H, lo, s0)
-    c = np.array([p[lab0 == k].mean(0) for k in range(nt)]); c = np.clip((c - lo) / s0, 1e-3, [W - 1e-3, H - 1e-3])
+    rho = Density(p, tile, W, H, lo, s0); mmi.CACHE.clear()
+    c = np.clip((c0 - lo) / s0, 1e-3, [W - 1e-3, H - 1e-3])
     w, Ev = equalise(c, np.zeros(nt), W, H, rho)
     rr = lambda Ev: Ev['lam'][Ev['D']['_'][16]]
     start = float(rr(Ev).max()) if Ev is not None else float('nan')
@@ -129,11 +129,9 @@ def sites(p, tile, lab0, info=None):
     return lo + c * s0, w * s0 ** 2
 
 
-def points(p, tile, cp, ws):
-    """point level: tile label of every location, exactly `tile` per tile (RuntimeError if the counts cannot be met)"""
+def points(p, tile, cp, ws, limit=None):
+    """point level: tile label of every location, exactly `tile` per tile (RuntimeError if the counts cannot be met), and
+    the largest count error the balancing left for the assignment LP. With limit, a count error above it gives no
+    assignment (labels None): the LP would then re-assign so many locations that the tiles are no longer the site level's."""
     wp, err, _, cd = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2)
-    return ccvt_nu.exact(p, cp, wp, tile, cd)
-
-
-def tiles(p, tile, lab0, info=None):
-    return points(p, tile, *sites(p, tile, lab0, info))
+    return (None if limit is not None and err > limit else ccvt_nu.exact(p, cp, wp, tile, cd)), err
