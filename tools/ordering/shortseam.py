@@ -44,30 +44,9 @@ import common
 import mmi, mmi_v2, ccvt
 
 
-class _Fork:
-    """fn(*args) in a forked process, started now; get() waits for the result (an error in the process, SystemExit
-    included, is raised here), stop() ends the process; a process still running when the tool exits is ended too"""
-    def __init__(self, fn, *args):
-        import atexit, multiprocessing
-        ctx = multiprocessing.get_context('fork'); self.conn, send = ctx.Pipe(False)
-
-        def run():
-            try: out = (True, fn(*args))
-            except BaseException as e: out = (False, e)
-            send.send(out)
-        self.proc = ctx.Process(target=run); self.proc.start(); send.close(); atexit.register(self.proc.terminate)
-
-    def get(self):
-        ok, out = self.conn.recv(); self.proc.join()
-        if not ok: raise out
-        return out
-
-    def stop(self): self.proc.terminate()
-
-
 def _neighbours(p, tile_order):
     """the triangulation the spectral tile order needs depends on the locations only: computed while the tiles are made"""
-    return _Fork(common.delaunay_neighbours, p) if tile_order == 'spectral' and hasattr(os, 'fork') else None
+    return common.Fork(common.delaunay_neighbours, p) if tile_order == 'spectral' and hasattr(os, 'fork') else None
 
 
 def shortseam(p, tile, tile_order='spectral', procs=None):
@@ -117,9 +96,9 @@ def shortseam_density(p, tile, tile_order='spectral', procs=None):
     n = len(p); nt = n // tile; t0 = time.perf_counter(); skipped = {}; threads = procs or min(8, os.cpu_count() or 1)
     nb = _neighbours(p, tile_order)
     names = ('count-cvt', 'warped')                                 # the two starts are independent: one process each
-    jobs = [_Fork(_density_start, (name, p, tile, procs, threads)) for name in names]
+    jobs = [common.Fork(_density_start, (name, p, tile, procs, threads)) for name in names]
     first = next(j for j in jobs if j.conn in wait([j.conn for j in jobs])); head = first.get()
-    early = _Fork(_density_points, (p, tile, head[1], head[2], threads)) if len(head) > 2 else None    # the start that is
+    early = common.Fork(_density_points, (p, tile, head[1], head[2], threads)) if len(head) > 2 else None    # the start that is
     res = [head if j is first else j.get() for j in jobs]           # done first begins its point level while the other runs
     runs = [r for r in res if len(r) > 2]; skipped.update({r[0]: r[1] for r in res if len(r) == 2}); t1 = time.perf_counter()
     if not runs: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')

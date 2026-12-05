@@ -1,5 +1,5 @@
 """Shared helpers for the ordering tools: reading locations, writing permutation files, Hilbert keys and the
-spectral tile order.
+spectral tile order, and a helper that runs one function in a process of its own.
 
 Permutation file (read by ExaGeoStatCPP with --ordering=file --ordering_file=PATH):
     '#' header lines, then one zero-based location index per line; output position i holds input row order[i].
@@ -35,6 +35,27 @@ def write_order(path, order, points, tile, method, extra=()):
 def read_order(path):
     vals = [int(l) for l in open(path) if l.strip() and not l.startswith('#')]
     return np.array(vals, dtype=np.int64)
+
+
+class Fork:
+    """fn(*args) in a forked process, started now; get() waits for the result (an error in the process, SystemExit
+    included, is raised here), stop() ends the process; a process still running when the tool exits is ended too"""
+    def __init__(self, fn, *args):
+        import atexit, multiprocessing
+        ctx = multiprocessing.get_context('fork'); self.conn, send = ctx.Pipe(False)
+
+        def run():
+            try: out = (True, fn(*args))
+            except BaseException as e: out = (False, e)
+            send.send(out)
+        self.proc = ctx.Process(target=run); self.proc.start(); send.close(); atexit.register(self.proc.terminate)
+
+    def get(self):
+        ok, out = self.conn.recv(); self.proc.join()
+        if not ok: raise out
+        return out
+
+    def stop(self): self.proc.terminate()
 
 
 def hilbert_key(p, lo, hi, order=16):

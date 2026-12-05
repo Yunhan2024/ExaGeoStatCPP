@@ -21,6 +21,10 @@ gets layouts whose rows hold different numbers of tiles (tiles per row from a sm
 to a given aspect ratio in that row's own extent), and the problem is solved for two slab cuts, equal tile counts and
 slabs about two tile sides thick in their own density; the cut with the lower energy is kept.
 
+With the exact solver and no --qubo, the scale of the surrogate (a min-bbox tiling of the same locations) and every
+slab cut are computed in processes of their own, side by side (three with --nonuniform); the computations and the
+permutation are the same as in one process.
+
 Output: a permutation file for ExaGeoStatCPP (--ordering=file --ordering_file=OUT); tiles in slab/row order,
 locations inside a tile in cut order (the convention of the QSR orderings measured on Shaheen III).
 
@@ -337,25 +341,47 @@ def sample_qubo(L, Q, solver, reads, label, big):
 
 
 # ---------------- driver ----------------
+def solve_cut(p, tile, nonuniform, cut, scale):
+    """one slab cut: the layouts of every slab, their costs and the exact optimum. scale = the surrogate, or a connection
+    that delivers its scale Mp (the layouts are then built while the scale is still being computed elsewhere)"""
+    n = len(p); nt = n // tile; ext = np.ptp(p, axis=0); c = np.sqrt(ext.prod() / nt)
+    sa = int(np.argmax(ext)); ns = max(1, int(round(ext[sa] / (M['K'] * c))))
+    counts = thick_counts(p, sa, tile) if cut == 'density-thick' else [nt // ns + (1 if i < nt % ns else 0) for i in range(ns)]
+    parts = chunks(p, np.arange(n), sa, counts, tile)        # density-thick slabs centre the row counts with their own tile side
+    slabs = [slab_options(p, s, t, np.sqrt(np.ptp(p[s], axis=0).prod() / t) if cut == 'density-thick' else c, tile, nonuniform)
+             for s, t in zip(parts, counts)]
+    if isinstance(scale, Surrogate): model = scale
+    else: model = object.__new__(Surrogate); model.Mp = scale.recv()
+    lin = [within(model, s) for s in slabs]
+    cross = {(g, h): cross_matrix(model, slabs[g], slabs[h]) for g, h in itertools.combinations(range(len(slabs)), 2)}
+    full = prune(lin, cross); best = exhaustive(lin, cross, full)
+    return energy(lin, cross, best), cut, counts, slabs, lin, cross, full, best
+
+
+def _cut_result(*args):
+    """solve_cut in a process of its own: only what the exact result needs comes back (option names, the chosen tiles)"""
+    e, cut, counts, slabs, lin, cross, full, best = solve_cut(*args)
+    slabs = [dict(opts=[dict(name=o['name'], tiles=o['tiles'] if k == b else None) for k, o in enumerate(s['opts'])]) for s, b in zip(slabs, best)]
+    return e, cut, counts, slabs, None, None, full, best
+
+
 def qsr(p, tile, solver='exact', qubo_path=None, reads=2000, log=print, nonuniform=False):
     n = len(p)
     if p.shape[1] != 2: raise SystemExit('qsr.py handles 2D locations only')
     if n % tile: raise SystemExit(f'{n} locations is not a multiple of the tile size {tile}')
     if tile != 4096: log(f'note: the rank surrogate was calibrated at tile 4096; tile {tile} uses it unchanged')
     if p.min() < -1e-9 or p.max() > 1 + 1e-9: log('note: the surrogate was calibrated on locations in the unit square')
-    t0 = time.perf_counter(); model = Surrogate(p, tile)
-    nt = n // tile; ext = np.ptp(p, axis=0); c = np.sqrt(ext.prod() / nt)
-    sa = int(np.argmax(ext)); ns = max(1, int(round(ext[sa] / (M['K'] * c))))
-    alts = []
-    for cut in (('equal-count', 'density-thick') if nonuniform else ('equal-count',)):
-        counts = thick_counts(p, sa, tile) if cut == 'density-thick' else [nt // ns + (1 if i < nt % ns else 0) for i in range(ns)]
-        parts = chunks(p, np.arange(n), sa, counts, tile)    # density-thick slabs centre the row counts with their own tile side
-        slabs = [slab_options(p, s, t, np.sqrt(np.ptp(p[s], axis=0).prod() / t) if cut == 'density-thick' else c, tile, nonuniform)
-                 for s, t in zip(parts, counts)]
-        lin = [within(model, s) for s in slabs]
-        cross = {(g, h): cross_matrix(model, slabs[g], slabs[h]) for g, h in itertools.combinations(range(len(slabs)), 2)}
-        full = prune(lin, cross); best = exhaustive(lin, cross, full)
-        alts.append((energy(lin, cross, best), cut, counts, slabs, lin, cross, full, best))
+    t0 = time.perf_counter(); sa = int(np.argmax(np.ptp(p, axis=0)))
+    cuts = ('equal-count', 'density-thick') if nonuniform else ('equal-count',)
+    if solver == 'exact' and not qubo_path and hasattr(os, 'fork'):      # the scale and the cuts side by side
+        import multiprocessing
+        scale = common.Fork(lambda: Surrogate(p, tile).Mp); pipes = [multiprocessing.get_context('fork').Pipe(False) for _ in cuts]
+        jobs = [common.Fork(_cut_result, p, tile, nonuniform, cut, recv) for cut, (recv, _) in zip(cuts, pipes)]
+        Mp = scale.get()
+        for _, send in pipes: send.send(Mp)
+        alts = [j.get() for j in jobs]
+    else:
+        model = Surrogate(p, tile); alts = [solve_cut(p, tile, nonuniform, cut, model) for cut in cuts]
     e_best, cut, counts, slabs, lin, cross, full, best = min(alts, key=lambda a: a[0]); ns = len(slabs); opts = [s['opts'] for s in slabs]
     rec = dict(n=n, tile=tile, nonuniform=nonuniform, slab_cut=cut, energy_per_slab_cut={a[1]: a[0] for a in alts},
                slabs=ns, slab_axis='xy'[sa], tiles_per_slab=counts, options_per_slab=[len(o) for o in opts],
