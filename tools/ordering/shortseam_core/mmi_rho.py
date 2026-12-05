@@ -133,5 +133,5 @@ def points(p, tile, cp, ws, limit=None):
     """point level: tile label of every location, exactly `tile` per tile (RuntimeError if the counts cannot be met), and
     the largest count error the balancing left for the assignment LP. With limit, a count error above it gives no
     assignment (labels None): the LP would then re-assign so many locations that the tiles are no longer the site level's."""
-    wp, err, _, cd = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2)
-    return (None if limit is not None and err > limit else ccvt_nu.exact(p, cp, wp, tile, cd)), err
+    keep = {}; wp, err, _ = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2, keep=keep)
+    return (None if limit is not None and err > limit else ccvt_nu.exact(p, cp, wp, tile, cd=keep['cd'])), err

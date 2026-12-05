@@ -6,7 +6,7 @@ hexagonal lattice of the box, and the weight balancing measures everything relat
 (band of points near a power line = within DELTA site spacings; weight step limited to THETA spacing^2 per neighbour
 pair) instead of using one global length. Deterministic.
 usage (module): c = ccvt_nu.sites(p, tile)            sites from a subsample of the locations (start of the site level)
-                w, err, a, cd = ccvt_nu.balance(p, c, w, tile);  labels = ccvt_nu.exact(p, c, w, tile, cd)"""
+                w, err, a = ccvt_nu.balance(p, c, w, tile);  labels = ccvt_nu.exact(p, c, w, tile)"""
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -49,12 +49,13 @@ def _wsolve(Lap, rhs):
     return np.linalg.lstsq(Lap, rhs, rcond=None)[0]
 
 
-def balance(p, c, w, cap, K=16, iters=20, tol=2):
+def balance(p, c, w, cap, K=16, iters=20, tol=2, keep=None):
     """power weights for which every cell of the sites c holds cap points (damped Newton). Stops at the tolerance, after
     iters rounds, or when the count error has stopped coming down (the smallest error of the last STALL rounds is not
     below that of the STALL rounds before them: the error then only wanders by a few locations per round); a step after
     which the error more than doubles is redone at half length. Returns the weights with the smallest error seen, that
-    error, the assignment, and the candidate sites of every location with their squared distances (for exact())."""
+    error and the assignment. keep: a dict that receives, as keep['cd'], the candidate sites of every location with their
+    squared distances (for exact())."""
     nt = len(c); K = min(K, nt); cand, d2 = _nearest(p, c, K); w = w.copy(); best = None; hist = []; prev = None; cut = 0
     for it in range(iters + 1):
         b1, b2, marg = _two_best(d2, w, cand); err = np.bincount(b1, minlength=nt) - cap; e = np.abs(err).max()
@@ -71,10 +72,11 @@ def balance(p, c, w, cap, K=16, iters=20, tol=2):
         if r > 1: dw /= r
         prev = (e, w.copy()); dwl = dw; w = w + dw
     e, w, b1 = best
-    return w, int(e), b1, (cand, d2)
+    if keep is not None: keep['cd'] = (cand, d2)
+    return w, int(e), b1
 
 
-def exact(p, c, w, cap, cd=None, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0)):
+def exact(p, c, w, cap, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0), cd=None):
     """exactly cap points per cell: the points closest to a power line (relative to the site spacing) are re-assigned by a
     transportation LP on power costs. cd = candidate sites and squared distances from balance() for the same sites"""
     from scipy.optimize import linprog
@@ -111,7 +113,7 @@ def sites(p, tile, lloyd=40):
     else: c = np.array([p[t].mean(0) for t in minbbox.minbbox_tiles(p, tile)])
     w = np.zeros(nt)
     for it in range(lloyd):
-        w, err, a, _ = balance(s, c, w, len(s) / nt, iters=30 if it == 0 else 4, tol=max(2, 0.01 * len(s) / nt))
+        w, err, a = balance(s, c, w, len(s) / nt, iters=30 if it == 0 else 4, tol=max(2, 0.01 * len(s) / nt))
         cnt = np.bincount(a, minlength=nt); ok = cnt > 0
         cn = np.c_[np.bincount(a, s[:, 0], nt), np.bincount(a, s[:, 1], nt)] / np.maximum(cnt, 1)[:, None]
         c = np.where(ok[:, None], cn, c)
