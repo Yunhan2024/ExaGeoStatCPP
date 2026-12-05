@@ -4,12 +4,14 @@ Two spatial orderings for tile low-rank (TLR) geostatistics, computed in Python 
 `--ordering=file`. Both choose which locations share a tile (exactly `b` per tile) so that the longest boundary
 shared by two tiles, and with it the largest off-diagonal tile rank, is small.
 
-| Tool | Tiles | Solver | Typical time (2D, tile 4096) |
+| Tool | Tiles | Solver | Typical time (2D: tile 4096) |
 |---|---|---|---|
 | `qsr.py` | axis-aligned rectangles: slabs along the longest axis, each with one of an enumerated set of row layouts | exact search by default; optional domain-wall QUBO on a D-Wave QPU or simulated annealing | 0.2-3.1 s for 61,440-983,040 locations (exact solver, 2 processes) |
 | `shortseam.py` | convex polygons of a power diagram, longest shared edge minimized | continuous optimization over sites and weights, then an exact-count assignment | 3-12 s for 61,440-983,040 locations (12 processes) |
+| `shortseam3d.py` | 3D: convex polyhedra of a power diagram, largest shared face minimized | as `shortseam.py`, one dimension up | 24-36 s for 61,440 locations (tile 2048), 84 s for 491,520 (tile 4096, 24 processes) |
 
-Both are 2D and need the number of locations to be a multiple of the tile size.
+`qsr.py` and `shortseam.py` take 2D locations, `shortseam3d.py` 3D locations. The number of locations must be a
+multiple of the tile size.
 
 ## Requirements
 
@@ -19,13 +21,18 @@ Both are 2D and need the number of locations to be a multiple of the tile size.
 ## Usage
 
 ```bash
-# locations: CSV with a header line and one location per row (x,y), in the order ExaGeoStat holds them
+# locations: CSV with a header line and one location per row (x,y; x,y,z for shortseam3d.py), in the order
+# ExaGeoStat holds them
 python3 tools/ordering/qsr.py       locations.csv qsr.order       --tile 4096
 python3 tools/ordering/shortseam.py locations.csv shortseam.order --tile 4096
 
 # locations whose density varies (clusters, gaps, gradients): see "Non-uniform locations" below
 python3 tools/ordering/qsr.py       locations.csv qsr.order       --tile 4096 --nonuniform
 python3 tools/ordering/shortseam.py locations.csv shortseam.order --tile 4096 --density
+
+# 3D locations
+python3 tools/ordering/shortseam3d.py locations.csv shortseam3d.order --tile 2048
+python3 tools/ordering/shortseam3d.py locations.csv shortseam3d.order --tile 2048 --density   # density varies
 
 # QSR through the QUBO path
 python3 tools/ordering/qsr.py locations.csv qsr.order --qubo qsr_qubo.json   # exact solve, also write the QUBO
@@ -161,6 +168,34 @@ Limits of the two options:
   Before the dominance pruning was made faster (same test, same permutations): 67-172 s, Clusters 1140 s (default:
   about 31 s, Clusters 1005 s).
 
+## ShortSeam in 3D (`shortseam3d.py`)
+
+The same method one dimension up. The code is in the one file; of the 2D code it uses only the point-level functions
+(`shortseam_core/ccvt_nu.py`) and `common.py`.
+
+1. Tiles are power-diagram cells (convex polyhedra). A soft-max of the areas of all faces shared by two tiles plus an
+   equal-volume penalty is minimized over sites and weights down the same temperature ladder (L-BFGS-B, analytic
+   gradient), with exactly equal volumes at the end. Starts: layered row lattices (layers along one axis, a row
+   lattice in every layer, three ways of stacking the layers) over a small grid of layer and row counts, plus
+   k-means sites of uniform samples (35 starts for 30 tiles, 44 for 120). Every start is optimized, in a process of
+   its own, and the one with the smallest largest face is kept.
+2. Locations are assigned as in `shortseam.py --density`: power weights balanced on the real counts, then the
+   transportation LP on the locations nearest to a face; exactly `b` locations per tile.
+3. Tiles are ordered by the Fiedler vector of the tile adjacency graph (3D Delaunay edges between tiles); locations
+   inside a tile follow Morton order.
+
+`--density` (locations whose density varies) replaces the volume of a cell by the integral of the location density
+over it and the area of a face by the integral of density^(2/3) over it (the area in local tile sides); for constant
+density these are the default quantities. Its four starts follow the density: the tile centroids of a KD-tree
+(min-box rule) and of the hierarchical slab-row tiling in `hqsr.py`, and for each of the two the sites of an
+equal-count centroidal power diagram started from it.
+
+Checked on five 3D sets of 61,440 locations with tile 2048 (uniform and jittered grid in the default mode;
+chessboard, lower corner and diffuse clusters with `--density`) and on 491,520 uniform locations with tile 4096:
+every tile holds exactly `b` locations; 24-25 s (default, `--procs 24`) and 35-36 s (`--density`, `--procs 12`) per
+61,440-location set, 84 s for 491,520. The permutation does not depend on `--procs`. Tile ranks of these orderings
+were evaluated offline only (no HiCMA run yet).
+
 ## Checks done for this branch
 
 - `qsr.py` (default exact solver) reproduces, bit for bit, the QSR orderings measured on Shaheen III for the
@@ -197,7 +232,10 @@ Limits of the two options:
 
 ## Limits
 
-- 2D only for both tools (QSR in 3D exists in the research code but is not included here).
+- `qsr.py` and `shortseam.py` are 2D only; 3D locations go to `shortseam3d.py`. There is no 3D QSR tool here
+  (`hqsr.py` only supplies start tilings for `shortseam3d.py --density`).
+- `shortseam3d.py`: the start family of the default mode is empirical, and there is no lower bound for the largest
+  face in 3D. Its permutation files have not been run through ExaGeoStatCPP yet.
 - The number of locations must be a multiple of the tile size.
 - The QSR surrogate was calibrated at tile 4096 on locations in the unit square; other tile sizes use it unchanged.
 - The spectral tile order was evaluated with a TLR Cholesky flop model (shorter critical path than Hilbert), not

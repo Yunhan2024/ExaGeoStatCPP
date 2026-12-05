@@ -52,7 +52,7 @@ def _neighbours(p, tile_order):
 
 
 def _check(p, tile):
-    if p.shape[1] != 2: raise SystemExit('shortseam.py handles 2D locations only')
+    if p.shape[1] != 2: raise SystemExit('shortseam.py handles 2D locations only (3D: shortseam3d.py)')
     if len(p) % tile: raise SystemExit(f'{len(p)} locations is not a multiple of the tile size {tile}')
 
 
