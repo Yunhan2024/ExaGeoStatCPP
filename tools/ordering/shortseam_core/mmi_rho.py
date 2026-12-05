@@ -131,8 +131,8 @@ def sites(p, tile, lab0, info=None):
 
 def points(p, tile, cp, ws):
     """point level: tile label of every location, exactly `tile` per tile (RuntimeError if the counts cannot be met)"""
-    wp, err, _ = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2)
-    return ccvt_nu.exact(p, cp, wp, tile)
+    wp, err, _, cd = ccvt_nu.balance(p, cp, ws, tile, iters=40, tol=2)
+    return ccvt_nu.exact(p, cp, wp, tile, cd)
 
 
 def tiles(p, tile, lab0, info=None):

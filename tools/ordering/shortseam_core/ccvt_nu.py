@@ -37,9 +37,19 @@ def _two_best(d2, w, cand):
     return [np.concatenate(x) for x in zip(*_rows(part, len(d2)))]
 
 
+def _wsolve(Lap, rhs):
+    """Lap x = rhs for a graph Laplacian, solved directly on the zero-mean subspace; least squares if that is not accurate"""
+    n = len(rhs); r = rhs - rhs.mean()
+    try:
+        x = np.linalg.solve(Lap + 1.0 / n, r); x -= x.mean()
+        if np.isfinite(x).all() and np.abs(Lap @ x - r).max() <= 1e-6 * max(1.0, np.abs(r).max()): return x
+    except np.linalg.LinAlgError: pass
+    return np.linalg.lstsq(Lap, rhs, rcond=None)[0]
+
+
 def balance(p, c, w, cap, K=16, iters=20, tol=2):
     """power weights for which every cell of the sites c holds cap points (damped Newton; returns w, largest count error,
-    assignment)"""
+    assignment, and the candidate sites of every location with their squared distances, which exact() can reuse)"""
     nt = len(c); K = min(K, nt); cand, d2 = _nearest(p, c, K); w = w.copy()
     for it in range(iters + 1):
         b1, b2, marg = _two_best(d2, w, cand); err = np.bincount(b1, minlength=nt) - cap
@@ -47,20 +57,20 @@ def balance(p, c, w, cap, K=16, iters=20, tol=2):
         dij = np.linalg.norm(c[b1] - c[b2], axis=1); g = marg / (2 * dij); f = g < DELTA * dij    # distance to the power line
         G = np.bincount(b1[f] * nt + b2[f], 1.0 / (2 * DELTA * dij[f] ** 2), nt * nt).reshape(nt, nt); G = (G + G.T) / 2
         Lap = np.diag(G.sum(1)) - G                                   # d count / d w
-        dw = np.linalg.lstsq(Lap, -err.astype(float), rcond=None)[0]; dw -= dw.mean()
+        dw = _wsolve(Lap, -err.astype(float)); dw -= dw.mean()
         r = (np.abs(dw[b1] - dw[b2]) / (THETA * dij ** 2))[f].max() if f.any() else 0.0
         if r > 1: dw /= r
         w += dw
-    return w, int(np.abs(err).max()), b1
+    return w, int(np.abs(err).max()), b1, (cand, d2)
 
 
-def exact(p, c, w, cap, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0)):
+def exact(p, c, w, cap, cd=None, K=16, J=4, fracs=(0.02, 0.05, 0.1, 0.2, 0.4, 1.0)):
     """exactly cap points per cell: the points closest to a power line (relative to the site spacing) are re-assigned by a
-    transportation LP on power costs"""
+    transportation LP on power costs. cd = candidate sites and squared distances from balance() for the same sites"""
     from scipy.optimize import linprog
     from scipy.sparse import coo_matrix
     n, nt = len(p), len(c); K = min(K, nt); J = min(J, K)
-    cand, d2 = _nearest(p, c, K); cost = d2 - w[cand]
+    cand, d2 = cd if cd is not None else _nearest(p, c, K); cost = d2 - w[cand]
     o = np.argsort(cost, 1)[:, :J]; rows = np.arange(n); a = cand[rows, o[:, 0]]
     marg = (cost[rows, o[:, 1]] - cost[rows, o[:, 0]]) / (2 * ((c[cand[rows, o[:, 1]]] - c[a]) ** 2).sum(1))
     for frac in fracs:
@@ -85,10 +95,10 @@ def tiles(p, tile, c0=None, lloyd=40, sub=None, seed=0, info=None):
     sub = sub or max(1, n // 120000)                                   # Lloyd on a subsample of ~120k points
     s = p[np.random.default_rng(seed).permutation(n)[:n // sub]]; c = c0.copy(); w = np.zeros(nt)
     for it in range(lloyd):
-        w, err, a = balance(s, c, w, len(s) / nt, iters=30 if it == 0 else 4, tol=max(2, 0.01 * len(s) / nt))
+        w, err, a, _ = balance(s, c, w, len(s) / nt, iters=30 if it == 0 else 4, tol=max(2, 0.01 * len(s) / nt))
         cnt = np.bincount(a, minlength=nt); ok = cnt > 0
         cn = np.c_[np.bincount(a, s[:, 0], nt), np.bincount(a, s[:, 1], nt)] / np.maximum(cnt, 1)[:, None]
         c = np.where(ok[:, None], cn, c)
-    w, err, _ = balance(p, c, w, tile, iters=40, tol=2)
+    w, err, _, cd = balance(p, c, w, tile, iters=40, tol=2)
     if info is not None: info.update(count_error_before_lp=err, lloyd=lloyd, sub=sub)
-    return exact(p, c, w, tile)
+    return exact(p, c, w, tile, cd)
