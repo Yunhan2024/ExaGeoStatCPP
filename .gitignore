@@ -686,3 +686,6 @@ data/
 .idea/
 *.tar.bz2
 boost**/
+
+# lattice tables computed on first use by tools/ordering/qsr_qa/qsr_qa.py
+tools/ordering/qsr_qa/lattices_*.json

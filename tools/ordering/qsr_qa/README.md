@@ -1,126 +1,137 @@
-# QSR with quantum annealing: QUBO, embedding, QPU, result
+# QSR with quantum annealing: one problem on more than 1,000 qubits
 
-QSR cuts the domain into bands (slabs); every band takes one layout out of its candidates, and the layouts of all
-bands together minimise the cost. This directory solves that joint choice on a D-Wave QPU, from the locations to the
-order file. Measured on `Advantage_system6` (Pegasus, 5,612 working qubits), annealing time 100 µs.
+QSR cuts the domain into bands and picks one layout per band. Here every band is cut again, along its length and by
+point count, into blocks of about K tiles, and every block picks its own layout. The blocks form a grid, so the joint
+choice is a two-dimensional problem. This directory solves it on a D-Wave QPU, from the locations to the order file:
+one problem, one embedding, no copies. Measured on `Advantage_system6` (Pegasus, 5,612 working qubits), 1,000 anneals
+of 100 µs.
 
 | File | Content |
 |---|---|
-| `qubo.py` | which layouts go into the QUBO; the band-chain QUBO; the two usual formulations (compared for qubits only); decoding of samples |
-| `embed.py` | the band-by-band embedding (no search); the chain rule; minorminer for comparison |
-| `qsr_qa.py` | the whole run, one command |
-| `claims.py` | the measurements behind the three statements below |
+| `block.py` | blocks, their candidate layouts and the cost tables; classical solvers used as references |
+| `lattice.py` | the grid embedding (no search at run time) |
+| `qsr_qa.py` | the whole run, one command: locations → blocks → QUBO → embedding → QPU → order |
+| `mm_baseline.py` | minorminer on the same QUBO and on the one-hot formulation, for comparison |
 
-Bands, candidate layouts and costs come from `../qsr.py`, which is unchanged.
+Bands, candidate layouts and costs come from `../qsr.py`, which is unchanged. Every combination of block layouts is a
+valid tiling (each tile holds exactly the tile size).
 
 ## Requirements
 
 `numpy`, `scipy` and the D-Wave Ocean SDK (`dwave-ocean-sdk`). Runs on the QPU use the D-Wave API token of whoever
 runs them, configured the usual way (`dwave config create` or `DWAVE_API_TOKEN`); no token is stored in this
-repository. `--solver sa` and `claims.py qubits` / `embedding` need no token once the chip graph is saved.
+repository.
 
 ## Usage
 
 ```bash
 # locations: CSV with a header line and one 2D location per row; the number of locations a multiple of the tile size
-python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 qsr_qa.order --nonuniform
+python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 qsr_qa.order --K 11
 ```
 
-1. Classical: bands, candidate layouts of every band, costs; the exact optimum of the layout choice (exact pruning
-   and enumeration) as the reference. It also picks between the two ways of cutting the bands.
-2. QUBO: 4 layouts per band, domain-wall bits, couplings only between neighbouring bands, one wall penalty for all bands.
-3. Embedding: 16 copies of the QUBO placed band by band, chain lengths by the chain rule.
-4. QPU: 1,000 anneals, 16 samples each.
-5. Result: the samples are decoded and scored with the full cost; the best valid one is written as the order.
+1. Classical: bands, blocks of about K tiles, the 4 cheapest layouts of every block, the cost tables.
+2. QUBO: 3 domain-wall bits per block, couplings between neighbouring blocks of the grid only (every other pair of
+   blocks enters as a mean), one wall penalty for all blocks.
+3. Embedding: the grid is placed on the chip by `lattice.py`.
+4. QPU: 1,000 anneals of the one problem.
+5. Result: the samples are decoded and scored with the full cost; the best one is written as the order.
 
 Output: `qsr_qa.order` (the format of the other tools, for `--ordering=file`) and `qsr_qa.json` (what was built,
-sampled and found; seconds per step).
+sampled and found; seconds per step). After the timed run the script also computes the optimum of the same QUBO model
+with HiGHS, and with `--qsr-order QSR.order` the scores of both tilings; neither is counted in the seconds.
 
-Options: `--solver sa` (simulated annealing on this machine instead of the QPU), `--embedding minorminer` and
-`--chains single` (the comparisons below), `--copies K`, `--reads N`, `--qpu-name REGEX`, `--qubo F.json` (write the
-QUBO and the two comparison formulations). The embedding is written for Pegasus and at most 4 layouts per band.
+Options: `--K` (tiles per block; every band must hold the same number of blocks), `--solver sa --chip CHIP.json`
+(simulated annealing on this machine; `lattice.py chip CHIP.json` saves the QPU's working graph, no QPU time),
+`--embedding FILE.json[:RUN]` (an embedding found by `mm_baseline.py`), `--wall`, `--chain`, `--reads`, `--anneal`,
+`--qpu-name REGEX`, `--procs`.
+
+## The embedding
+
+Pegasus qubits come in groups of four parallel qubits with the same span. A run of collinear groups is a wire that
+carries the bits of one block side by side; a vertical wire and a horizontal wire that cross have all 16 couplers.
+Blocks are coloured like a chessboard: one colour becomes vertical wires, the other horizontal wires, so every pair of
+neighbouring blocks is one crossing. Block (g, j) sits on line a·g + b·j + x0 or c·g + d·j + y0. The lattices
+(a, b, c, d, x0, y0) that fit a grid shape on an ideal chip are computed once per shape (about a minute, kept in
+`lattices_GxJ.json`); at run time the one that loses the fewest qubits to the chip's defects is taken. A block the
+defects leave without a complete set of qubits would be fixed classically; this did not happen in the runs below.
 
 ## Measurements
 
-Two uniform sets of locations (seed 42): 983,040 locations with tile 2,048 (11 bands, 33 bits) and 3,000,000
-locations with tile 2,000 (19 bands, 57 bits). One QPU run is 1,000 anneals of 16 copies, 16,000 samples.
+Two uniform sets of locations (seed 42). Classical QSR is `../qsr.py --nonuniform` on the same machine.
+
+| | 983,040 locations, tile 2,048, K = 4 | 3,000,000 locations, tile 2,000, K = 11 |
+|---|---|---|
+| grid, blocks | 11 × 11 = 121 | 19 × 7 = 133 |
+| QUBO: bits / quadratic terms | 363 / 2,222 | 399 / 2,426 |
+| physical qubits (one problem) / longest chain | **1,042** / 4 | **1,150** / 4 |
+| QUBO + embedding | 0.6 s | 0.4-0.7 s |
+| blocks and cost tables (12 processes) | 0.6-0.7 s | 3.0-3.1 s |
+| total, locations to order file (4 runs) | 7.8-8.5 s | 17.3-17.7 s |
+| classical QSR | 9.1 s | 70.9 s |
+| best QPU sample above the optimum of the model | 0.010-0.026% | 0.116-0.131% |
+| mean QPU sample above that optimum | 1.56-1.62% | 0.245-0.259% |
+| every block on its own (no solver) above that optimum | 0.003% | 0.370% |
+| samples with every block valid, of 1,000 | 933-948 | 994-996 |
+| order against classical QSR: tool cost | +1.5% | +1.1-1.2% |
+| predicted largest rank (the tool's geometric surrogate) | -1.9 to -2.1% | +6.5% |
+| longest interface | -1.8% | +8.1-8.5% |
+
+With K = 9 the 3,000,000 locations give 19 × 9 = 171 blocks, 513 bits and **1,476** physical qubits (17.7-18.8 s,
+best sample 0.18-0.19% above the optimum); that order is 1.6-1.7% / 8.3% / 10.5% above classical QSR on the three
+scores.
 
 ### 1. The QUBO needs fewer qubits
 
-The same choice with the same candidates written three ways; physical qubits of one copy on the chip (per
-formulation the smaller of minorminer and the clique embedding):
+The same block problem written three ways; the comparison formulations were embedded with minorminer (3 seeds) and
+were not sampled:
 
-| Formulation | 983,040: bits / terms / qubits | 3,000,000: bits / terms / qubits |
-|---|---|---|
-| one-hot, every pair of bands coupled | 44 / 946 / 234 | 76 / 2,850 / 592 |
-| domain-wall, every pair of bands coupled | 33 / 517 / 143 | 57 / 1,577 / 377 |
-| band chain (this code) | 33 / 112 / 46 | 57 / 200 / 83 |
+| Formulation | 11 × 11: bits / terms / qubits | 19 × 7 | 19 × 9 |
+|---|---|---|---|
+| domain-wall, neighbouring blocks coupled (this code) | 363 / 2,222 / 1,042 | 399 / 2,426 / 1,150 | 513 / 3,168 / 1,476 |
+| one-hot, neighbouring blocks coupled | 484 / 4,246 / 2,074-2,834 | 532 / 4,638 / 2,332-2,946 | 684 / 6,050 / 3,145-3,577 |
+| every pair of blocks coupled (either encoding) | does not fit | does not fit | does not fit |
 
-The band chain needs 3.1 / 4.5 times fewer qubits than the all-pairs QUBO and 5.1 / 7.1 times fewer than one-hot.
-As run on the QPU, with two qubits per bit (below), a copy takes 66 / 115 qubits. The two comparison formulations
-were written here for this count and were not sampled.
-
-```bash
-python3 tools/ordering/qsr_qa/claims.py chip chip.json                       # the QPU's working graph (no QPU time)
-python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 sa.order --nonuniform --solver sa --reads 200 --qubo qubo.json
-python3 tools/ordering/qsr_qa/claims.py qubits chip.json qubo.json
-```
+One-hot needs 2.0-2.7 times the qubits, with longest chains of 9-23 against 4. With every pair of blocks coupled the
+graph contains a complete graph on 242 / 266 / 342 variables; the largest one this chip can hold has 175.
 
 ### 2. The embedding
 
-The graph of the band-chain QUBO is fixed: the 3 bits of a band form a path, and every bit of a band is coupled to
-every bit of the next band. Pegasus is a grid of lines in which every vertical line crosses every horizontal line
-once. A band is placed on three parallel qubits and bands alternate between vertical and horizontal, so the couplings
-between two bands fall on the crossings: the placement needs no search.
+The grid embedding against minorminer (3 seeds) on the same QUBO, same submission:
 
-Placement time and qubits (same working graph; minorminer's seconds are summed over the blocks of the chip):
+| | 11 × 11 grid | minorminer | 19 × 7 grid | minorminer | 19 × 9 grid | minorminer |
+|---|---|---|---|---|---|---|
+| embedding time | 0.4-0.6 s | 6.9-24.5 s | 0.4-0.7 s | 7.1-27.3 s | 0.6 s | 16.3-74.1 s |
+| physical qubits | 1,042 | 984-1,180 | 1,150 | 1,297-1,509 | 1,476 | 1,464-1,640 |
+| longest chain | 4 | 5-12 | 4 | 7-12 | 4 | 6-7 |
+| chain breaks | 0.06-0.08% | 0.25-0.36% | 0.02% | 0.11-0.27% | 0.02% | 0.07-0.14% |
+| best sample above the optimum | 0.010-0.026% | 0.011-0.515% | 0.116-0.131% | 0.135-0.140% | 0.182-0.186% | 0.186-0.204% |
+| mean sample above the optimum | 1.56-1.62% | 2.07-2.47% | 0.245-0.259% | 0.315-0.344% | 0.298-0.301% | 0.353-0.371% |
+| samples with every block valid, of 1,000 | 933-948 | 901-978 | 994-996 | 990-999 | 995-999 | 994-995 |
 
-| | band by band | minorminer |
-|---|---|---|
-| 16 copies, 11 bands | 0.03 s, 49.0 qubits per copy | 0.9-1.1 s, 48.6-49.9 |
-| 16 copies, 19 bands | 0.11 s, 87.8 | 1.6-1.9 s, 86.9-88.8 |
-| one chain of 110 bands (330 bits) | 0.01 s, 510 qubits, longest chain 2 | 2.0-7.7 s, 503-528, longest chain 4 |
+The grid embedding is 11-120 times faster, has shorter chains and fewer chain breaks, and its mean sample is closer
+to the optimum. The number of qubits is about the same (one minorminer seed on the 11 × 11 grid needs fewer, 984).
 
-Both use the same number of qubits. Inside the run the embedding step takes 0.23-0.30 s against 0.32-0.47 s
-(minorminer in 16 processes).
+### 3. The QPU returns good solutions
 
-Fraction of QPU samples equal to the exact optimum, two runs per setting:
+See the first table: the best sample is 0.01-0.13% above the proved optimum of the model, and the order written is
+within 10% of classical QSR on all three scores for both sets of locations.
 
-| Embedding | Chains | 983,040 | 3,000,000 |
-|---|---|---|---|
-| band by band | chain rule | 25.1% / 25.3% | 83.1% / 82.0% |
-| band by band | one qubit per bit | 17.2% / 16.9% | 72.9% / 67.8% |
-| minorminer | as found | 23.0% / 21.9% | 76.1% / 72.4% |
-| minorminer | filled up to the chain rule | 25.0% / 19.0% (15 of 16 copies) | 64.9% / 59.7% (6 of 16 copies) |
+### Scope
 
-Chain rule: every bit gets at least 2 qubits, and a bit whose field exceeds 4 times the limit set by the couplings
-gets more in proportion (no bit of these two sets needs 3). The band-by-band embedding reserves the qubits when a
-copy is placed, so all 16 copies are complete. An embedding from minorminer can only be filled afterwards from free
-neighbours of a chain, and a copy that cannot be filled is not sent: over 6 seeds 6-12 of 16 copies are left for
-3,000,000 locations and 12-16 for 983,040.
-
-Scope: the higher fraction is for the band-by-band embedding with the chain rule against minorminer as found, 6-11
-points for 3,000,000 locations and 2-3 points for 983,040. Without the chain rule the band-by-band embedding is not
-better than minorminer. Two sets of locations, two runs per setting.
+- Two sets of locations, three grid shapes; 2-4 runs per setting with the grid embedding, one run per minorminer seed.
+- The QPU did not return the optimum of the model. HiGHS proves that optimum in 0.05-0.13 s, so nothing here says the
+  QPU solves the model faster or better than a classical solver.
+- On the 983,040 locations the model is easy: every block choosing on its own is 0.003% above the optimum, better than
+  the best QPU sample. On the 3,000,000 locations the mean QPU sample is better than every block on its own.
+- The block tilings are not QSR's tilings: the optimum of the block problem is itself 1.0-1.5% above QSR in tool cost.
+- The predicted largest rank is the tool's surrogate, not a rank computed from the covariance matrix.
+- The embedding is written for Pegasus and 4 layouts per block.
 
 ```bash
-python3 tools/ordering/qsr_qa/claims.py embedding chip.json --bands 11 19 --copies 16 --chain 30 50 80 110
-python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 mm.order --nonuniform --embedding minorminer --chains single
-python3 tools/ordering/qsr_qa/claims.py table '*.json'
+python3 tools/ordering/qsr_qa/lattice.py chip chip.json                    # the QPU's working graph (no QPU time)
+python3 tools/ordering/qsr.py locations.csv qsr.order --tile 2000 --nonuniform
+python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 run1.order --K 11 --qsr-order qsr.order
+python3 tools/ordering/qsr_qa/mm_baseline.py chip.json 19 7 mm_wall.json --form wall --seeds 3     # --form onehot
+python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 mm0.order --K 11 --embedding mm_wall.json:0 --qsr-order qsr.order
+python3 tools/ordering/qsr_qa/qsr_qa.py locations.csv 2000 sa.order --K 11 --solver sa --chip chip.json
 ```
-
-### 3. The QPU returns the optimum
-
-The four runs with the default setting (band by band, chain rule):
-
-| | 983,040 | 3,000,000 |
-|---|---|---|
-| order written | the exact optimum, both runs | the exact optimum, both runs |
-| samples equal to the exact optimum | 25.1% / 25.3% | 83.1% / 82.0% |
-| samples within 0.05% of it | 63.3% / 65.5% | 84.1% / 83.2% |
-| valid samples | 99.7% | 99.3% / 99.0% |
-| physical qubits (16 copies) | 1,063 | 1,845 |
-| QPU access time | 0.27 s | 0.30 s |
-| total (classical part) | 13 s (9 s) | 71-74 s (67-69 s) |
-
-All 16 QPU runs, the comparisons included, wrote the exact optimum.

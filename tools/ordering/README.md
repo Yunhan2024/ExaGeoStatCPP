@@ -13,8 +13,8 @@ shared by two tiles, and with it the largest off-diagonal tile rank, is small.
 `qsr.py` and `shortseam.py` take 2D locations, `shortseam3d.py` 3D locations. The number of locations must be a
 multiple of the tile size.
 
-`qsr_qa/` holds QSR's quantum annealing path on its own (band-chain QUBO, an embedding built for it, the run on a
-D-Wave QPU and the measurements): see `qsr_qa/README.md`.
+`qsr_qa/` holds QSR's quantum annealing path on its own (the layout choice over a grid of blocks as one QUBO on more
+than 1,000 qubits, an embedding built for it, the run on a D-Wave QPU and the measurements): see `qsr_qa/README.md`.
 
 ## Requirements
 
