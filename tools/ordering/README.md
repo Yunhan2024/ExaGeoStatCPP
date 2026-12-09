@@ -13,10 +13,13 @@ shared by two tiles, and with it the largest off-diagonal tile rank, is small.
 `qsr.py` and `shortseam.py` take 2D locations, `shortseam3d.py` 3D locations. The number of locations must be a
 multiple of the tile size.
 
+`qsr_qa/` holds QSR's quantum annealing path on its own (band-chain QUBO, an embedding built for it, the run on a
+D-Wave QPU and the measurements): see `qsr_qa/README.md`.
+
 ## Requirements
 
-`numpy` and `scipy` (see `requirements.txt`). Only `qsr.py --solver qpu|sa` needs the D-Wave Ocean SDK
-(`dwave-ocean-sdk`; `qpu` also needs a configured D-Wave API token).
+`numpy` and `scipy` (see `requirements.txt`). Only `qsr.py --solver qpu|sa` and `qsr_qa/` need the D-Wave Ocean SDK
+(`dwave-ocean-sdk`; runs on the QPU also need a configured D-Wave API token, which is never stored in this repository).
 
 ## Usage
 

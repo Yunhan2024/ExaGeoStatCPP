@@ -1,4 +1,4 @@
 numpy
 scipy
-# only for qsr.py --solver qpu|sa
+# only for qsr.py --solver qpu|sa and qsr_qa/
 # dwave-ocean-sdk
