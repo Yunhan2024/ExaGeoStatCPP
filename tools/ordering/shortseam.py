@@ -9,7 +9,8 @@ Point level: Newton steps on the power weights with the real counts, then a tran
 boundary locations gives exactly b locations per tile. Deterministic.
 
 Tile order (only the order of whole tiles changes; the tiles and all initial tile ranks stay the same):
-  spectral (default)  tiles sorted by the Fiedler vector of the tile adjacency graph (Delaunay edges between tiles)
+  greedy (default)    greedy elimination order on tile-pair ranks predicted from centroid distances (coordinates only)
+  spectral            tiles sorted by the Fiedler vector of the tile adjacency graph (Delaunay edges between tiles)
   hilbert             Hilbert order of tile centroids
 Locations inside a tile follow Hilbert order. The triangulation for the spectral order depends on the locations only
 and is computed in a process of its own while the tiles are made.
@@ -33,7 +34,7 @@ either way). Point level: weights balanced relative to the local site spacing, t
 (ccvt_nu.py). --procs is also the number of threads for the per-location work (up to twice as many are busy while the
 early point level overlaps the other start); the permutation does not depend on it.
 
-usage: shortseam.py LOCATIONS.csv OUT.order [--tile 4096] [--density] [--tile-order spectral|hilbert] [--procs N]"""
+usage: shortseam.py LOCATIONS.csv OUT.order [--tile 4096] [--density] [--tile-order greedy|spectral|hilbert] [--procs N]"""
 import os
 for _v in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'BLIS_NUM_THREADS'): os.environ[_v] = '1'
 import sys, json, time, argparse
@@ -51,21 +52,25 @@ def _neighbours(p, tile_order):
     return common.Fork(common.delaunay_neighbours, p) if tile_order == 'spectral' and hasattr(os, 'fork') else None
 
 
+def _tile_order(p, labels, nt, tile_order, nb):
+    if tile_order == 'greedy': return common.greedy_tile_order(p, labels, nt)
+    if tile_order == 'spectral': return common.spectral_tile_order(p, labels, nt, nb and nb.get())
+    return common.hilbert_tile_order(p, labels, nt)
+
+
 def _check(p, tile):
     if p.shape[1] != 2: raise SystemExit('shortseam.py handles 2D locations only (3D: shortseam3d.py)')
     if len(p) % tile: raise SystemExit(f'{len(p)} locations is not a multiple of the tile size {tile}')
 
 
-def shortseam(p, tile, tile_order='spectral', procs=None):
+def shortseam(p, tile, tile_order='greedy', procs=None):
     n = len(p); _check(p, tile)
     ccvt.B = mmi.B = tile
     t0 = time.perf_counter(); nt = n // tile; nb = _neighbours(p, tile_order)
     lo, hi = p.min(0), p.max(0); unit = np.sqrt((hi - lo).prod() / nt); W, H = (hi - lo) / unit
     best, cand, results = mmi_v2.site_search(nt, W, H, procs); win = results[best]; t1 = time.perf_counter()
     labels, weights, count_error = mmi.assign_points(p, win['c'], win['w'], lo, unit, W, H); t2 = time.perf_counter()
-    if tile_order == 'spectral': tord = common.spectral_tile_order(p, labels, nt, nb and nb.get())
-    else: tord = common.hilbert_tile_order(p, labels, nt)
-    order = common.order_from_tiles(p, labels, tord); t3 = time.perf_counter()
+    order = common.order_from_tiles(p, labels, _tile_order(p, labels, nt, tile_order, nb)); t3 = time.perf_counter()
     assert np.array_equal(np.sort(order), np.arange(n)) and (np.bincount(labels, minlength=nt) == tile).all()
     rec = dict(n=n, tile=tile, tiles=nt, design=cand[best][0], site_lmax=win['lmax'], bound=mmi_v2.BOUND,
                gap_to_bound=win['lmax'] / mmi_v2.BOUND - 1, tile_order=tile_order,
@@ -105,7 +110,7 @@ def _density_points(job):
     ccvt_nu.THREADS = threads; return mmi_rho.points(p, tile, cp, ws, GUARD * tile)
 
 
-def shortseam_density(p, tile, tile_order='spectral', procs=None):
+def shortseam_density(p, tile, tile_order='greedy', procs=None):
     from multiprocessing.connection import wait
     import mmi_rho, ccvt_nu
     n = len(p); _check(p, tile); nt = n // tile; t0 = time.perf_counter(); skipped = {}; threads = procs or min(8, os.cpu_count() or 1)
@@ -133,8 +138,7 @@ def shortseam_density(p, tile, tile_order='spectral', procs=None):
         except RuntimeError as e: skipped[name] = f'point level: {e}'[:120]
     if done is None: raise SystemExit(f'shortseam.py --density: no start could be completed ({skipped})')
     err, name, st, labels = done; t2 = time.perf_counter()
-    tord = common.spectral_tile_order(p, labels, nt, nb and nb.get()) if tile_order == 'spectral' else common.hilbert_tile_order(p, labels, nt)
-    order = common.order_from_tiles(p, labels, tord)
+    order = common.order_from_tiles(p, labels, _tile_order(p, labels, nt, tile_order, nb))
     assert np.array_equal(np.sort(order), np.arange(n)) and (np.bincount(labels, minlength=nt) == tile).all()
     rec = dict(n=n, tile=tile, tiles=nt, density=True, design=f'density start={name}', site_lmax=st['site_lam_max'],
                site_lmax_per_start={r[0]: r[3]['site_lam_max'] for r in runs}, skipped_starts=skipped, count_error_before_lp=err,
@@ -148,7 +152,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('locations'); ap.add_argument('out')
     ap.add_argument('--tile', type=int, default=4096); ap.add_argument('--density', action='store_true')
-    ap.add_argument('--tile-order', choices=('spectral', 'hilbert'), default='spectral')
+    ap.add_argument('--tile-order', choices=('greedy', 'spectral', 'hilbert'), default='greedy')
     ap.add_argument('--procs', type=int, default=None)
     a = ap.parse_args()
     p = common.read_locations(a.locations)

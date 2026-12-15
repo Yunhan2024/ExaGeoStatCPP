@@ -1,5 +1,5 @@
-"""Shared helpers for the ordering tools: reading locations, writing permutation files, Hilbert keys and the
-spectral tile order, and a helper that runs one function in a process of its own.
+"""Shared helpers for the ordering tools: reading locations, writing permutation files, Hilbert keys, the greedy
+and spectral tile orders, and a helper that runs one function in a process of its own.
 
 Permutation file (read by ExaGeoStatCPP with --ordering=file --ordering_file=PATH):
     '#' header lines, then one zero-based location index per line; output position i holds input row order[i].
@@ -104,6 +104,22 @@ def spectral_tile_order(p, lab, nt, nb=None):
     v = np.linalg.eigh(L)[1][:, 1]
     if v[0] > 0: v = -v
     return base[np.argsort(v, kind='stable')]
+
+
+def greedy_tile_order(p, lab, nt):
+    """Tiles in greedy elimination order on predicted ranks: the next tile is the one whose elimination now has the
+    smallest update cost sum_{i<j remaining} (r_ik + r_jk)^2. The rank of a tile pair is predicted from the distance d
+    of the centroids, in units of the mean tile side: log r = 4.572 - 0.567 d (fitted on the exact initial ranks of
+    122,880 locations, tile 4096, exp(-d/0.03)). Coordinates only; tiles are numbered in Hilbert order of their
+    centroids, which breaks ties."""
+    base = hilbert_tile_order(p, lab, nt); q = p[:, :2]
+    c = centroids(q, lab, nt)[base]; side = np.sqrt(np.ptp(q, 0).prod() / nt)
+    r = np.exp(4.572 - 0.567 * np.linalg.norm(c[:, None] - c[None], axis=-1) / side); np.fill_diagonal(r, 0)
+    r2 = r * r; left = np.ones(nt, bool); out = []
+    for k in range(nt):
+        s1, s2 = r[left].sum(0), r2[left].sum(0)                           # sums over the tiles still left (fresh: exact ties stay exact)
+        j = int(np.argmin(np.where(left, (nt - k - 2) * s2 + s1 * s1 - s2, np.inf))); out.append(j); left[j] = False
+    return base[np.array(out)]
 
 
 def order_from_tiles(p, lab, tile_order):

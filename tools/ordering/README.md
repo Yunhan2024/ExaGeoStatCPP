@@ -87,10 +87,14 @@ measured on Shaheen III.
    shortest longest edge wins; its distance to the straight-edge lower bound 0.7624 (tile side units) is reported.
 2. Locations are assigned to tiles by Newton steps on the power weights with the real counts, then a
    transportation LP on a narrow band of boundary locations gives exactly `b` locations per tile.
-3. Tile order (`--tile-order`): `spectral` (default) sorts tiles by the Fiedler vector of the tile adjacency graph
-   (Delaunay edges between tiles); `hilbert` uses the Hilbert order of the tile centroids. Only the order of whole
-   tiles changes, so every initial tile rank is the same for both. Locations inside a tile follow Hilbert order.
-   The triangulation depends on the locations only and is computed in a process of its own while the tiles are made.
+3. Tile order (`--tile-order`): `greedy` (default) is a greedy elimination order: the next tile is the one whose
+   elimination now has the smallest update cost sum over remaining pairs (r_ik + r_jk)^2, with the rank of a tile
+   pair predicted from the distance d of the centroids in mean tile sides, log r = 4.572 - 0.567 d (coordinates only;
+   under 0.1 s for 120 tiles, 0.4 s for 732). `spectral` sorts tiles by the Fiedler vector of the tile adjacency
+   graph (Delaunay edges between tiles); its triangulation depends on the locations only and is computed in a process
+   of its own while the tiles are made. `hilbert` uses the Hilbert order of the tile centroids. Only the order of
+   whole tiles changes, so every initial tile rank is the same for all three. Locations inside a tile follow Hilbert
+   order.
 
 The algorithm code is in `shortseam_core/` (research name MMI: `mmi_v2.py` start designs and edge swaps, `mmi.py`
 power diagram, objective, optimizer and point assignment, `ccvt.py` helpers); what it computes is unchanged from the
@@ -208,7 +212,14 @@ were evaluated offline only (no HiCMA run yet).
   `--solver qpu` follows the code used for the published QPU runs (clique embedding on Advantage2, chain strength
   relative to the largest coupling) but was not run for this branch; it uses no spin-reversal transforms.
 - `shortseam.py --tile-order hilbert` reproduces, bit for bit, the research orderings for the same five sets;
-  `spectral_tile_order` reproduces the spectral tile orders of the tile-order study for 122,880 and 245,760.
+  `spectral_tile_order` reproduces the spectral tile orders of the tile-order study for 122,880 and 245,760, and
+  `greedy_tile_order` the greedy orders of that study for 61,440, 122,880 and 245,760.
+- Greedy against spectral tile order, same tiles (TLR Cholesky flop model, tile 4096, exp(-d/0.03), every tile pair
+  compressed at relative Frobenius tolerance 1e-7; not HiCMA): on the ShortSeam tiles of the seed-42 set of 491,520
+  locations, the mean rank of the factor tiles is 13.28 against 14.21 (-6.6%), the sum of squared ranks -3.5% and the
+  flop count -6.6%; the initial and peak largest rank are the same (134), the critical path is 1.4%
+  longer. On research tilings of 61,440-245,760 locations the factor mean rank is 2.5-4.8 points lower than spectral
+  (relative to Hilbert).
 - `--nonuniform` / `--density`: without the options, `qsr.py` (five 90K competition sets, tile 960) and `shortseam.py`
   (Satellite and Regular, the two it can run) give the same permutations as before these options were added. With
   `--nonuniform`, the permutations of `qsr.py` on the five 900K sets equal those of the research prototype that
@@ -218,7 +229,8 @@ were evaluated offline only (no HiCMA run yet).
   step and the reuse of candidate sites in `shortseam.py`, leave the output files unchanged: compared with the
   version before each change on the seed-42 sets (61,440-983,040 locations; tile 4096 without the options, tile 2048
   with them) and on the 90K and 900K competition sets. Default `shortseam.py` (no `--density`) is unchanged by every
-  commit of this branch.
+  commit of this branch up to `a0d5f9c`; after it, the default tile order is `greedy` (same tiles, other tile order;
+  `--tile-order spectral` gives the earlier files).
 - `shortseam.py --density` with start sites from a subsample, the early stop of the balancing and the kept
   triangulation gives other permutations than `e5bcde3`. Compared on 18 point sets (six 61,440-location pattern sets
   and the seed-42 sets of 491,520 and 983,040 locations at tile 2048; the five 90K sets at tile 960; the five 900K sets
@@ -241,7 +253,8 @@ were evaluated offline only (no HiCMA run yet).
   face in 3D. Its permutation files have not been run through ExaGeoStatCPP yet.
 - The number of locations must be a multiple of the tile size.
 - The QSR surrogate was calibrated at tile 4096 on locations in the unit square; other tile sizes use it unchanged.
-- The spectral tile order was evaluated with a TLR Cholesky flop model (shorter critical path than Hilbert), not
-  with measured HiCMA runs.
+- The tile orders were evaluated with a TLR Cholesky flop model, not with measured HiCMA runs. The rank model of
+  the greedy order was fitted at tile 4096 for one correlation range on uniform locations; other settings use it
+  unchanged.
 - `--ordering=file` is wired into the StarPU synthetic-data path and the CSV loader; the PaRSEC generator is
   unchanged (apply the permutation to the locations there, or reorder the input file).
